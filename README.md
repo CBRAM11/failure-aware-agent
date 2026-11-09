@@ -1,0 +1,113 @@
+# Failure-Aware Self-Learning Agent
+
+An agent that sets up and runs research code, and **remembers why past setups failed**,
+so the next repo with the same kind of problem gets fixed faster. It also knows when an old
+lesson does **not** apply.
+
+> Agentic AI course project. Built with LangGraph + Gemini/Groq (free tiers).
+
+## The idea in one picture
+
+```
+START → verify ─pass / out of attempts→ learn → END
+          │ fail
+          ▼
+       diagnose ──→ act ⇄ tools ──(agent says "done")──→ verify
+          ▲
+   Experience Memory (structured failure lessons)
+```
+
+| Component | File | What it does |
+|---|---|---|
+| Verifier | `faa/agent.py` (verify) | Builds a **fresh venv**, installs `requirements.txt` and runs the demo; passes only if it prints `DEMO OK` **and** every line in the task's `expected_output` (the real computed results). No LLM, and packages the agent installed by hand are thrown away, so it can't be fooled. Scores lessons used in the last attempt as helped or harmed. |
+| Diagnose | `faa/agent.py` (diagnose) | Failure signature → retrieve lessons → **block lessons whose context contradicts this repo** → LLM classifies the cause (may probe read-only). |
+| Planner/Executor | `faa/agent.py` (act, tools) | LLM applies a fix with sandboxed tools. |
+| Learn | `faa/agent.py` (learn) | After a verified success, each failure→fix episode becomes a lesson. |
+| Failure signatures | `faa/signature.py` | Turns logs into keys like `AttributeError: module <pkg> has no attribute <name>`, plus context facts (is the subject a local file? installable?). |
+| Experience Memory | `faa/memory.py` | Structured lessons with confidence; +0.15 when helpful, −0.25 when harmful, retired below 0.3. Also implements all baselines. |
+| Sandbox | `faa/sandbox.py` | Fresh repo copy + venv per task; only `python`/`pip` commands; offline pip. |
+
+## The benchmark
+
+`benchmark/` contains a small **offline package universe** (10 fake packages packed as real wheels)
+and **16 task repos**. Each repo's demo fails for one known reason:
+
+| Split | Tasks | What it tests |
+|---|---|---|
+| train | t01–t05 | First time meeting: missing dependency, API removed, missing config, version conflict, old-Python-only package |
+| near | t06, t07, t09–t11 | Same kind of failure, different package/file |
+| trap | t08, t12 | **Same error message, different cause** (a local `tabula.py` shadows the package; a "missing module" is actually a local folder). Reusing the old lesson would be wrong. |
+| far | t13–t16 | Same root cause but it looks different (ImportError instead of AttributeError; import name ≠ package name; conflict fixed by *upgrading*; data must be generated instead of copied) |
+
+Because the failures are injected on purpose, the experiment is controlled and repeatable, and pip
+still produces its real error messages.
+
+## Setup (Windows, macOS or Linux)
+
+```bash
+cd failure-aware-agent
+python -m venv .venv
+# Windows:  .venv\Scripts\activate       macOS/Linux:  source .venv/bin/activate
+pip install -r requirements.txt
+python benchmark/build_benchmark.py      # builds wheels + task repos
+python -m pytest -q                      # 13 tests, no API key needed
+```
+
+Get a free key (Gemini: https://aistudio.google.com/apikey or Groq: https://console.groq.com/keys),
+copy `.env.example` to `.env` and paste it in.
+
+## Running
+
+```bash
+# 1. Offline smoke test, no key (rule-based fake LLM; NOT real results)
+python run_experiment.py --llm scripted --modes full
+
+# 2. Real agent on a few tasks
+python run_experiment.py --llm gemini --modes full --tasks t01 t02 t06 t08
+
+# 3. The full experiment
+python run_experiment.py --llm gemini --modes none reflexion success_only freetext full full_nolifecycle full_nosig --seeds 3 --run main
+python analyze.py results/main            # tables + learning_curve.png + retries_by_split.png
+```
+
+Memory files (`results/<run>/memory_<mode>_seed<k>.json`) are human-readable. Open one to see
+what the agent learned.
+
+**Free-tier note:** a full run makes a few hundred LLM calls. The client waits between calls
+(`FAA_MIN_INTERVAL`) and backs off on rate limits, so it is slow but free. If a default model
+name is retired, set `FAA_MODEL` in `.env`.
+
+## Modes (baselines and ablations)
+
+| Mode | Cross-task memory | Diagnosis step | Retrieval |
+|---|---|---|---|
+| `none` | – | – | – |
+| `reflexion` | – (reflections within a task only) | – | – |
+| `success_only` | successful fix steps | – | task similarity |
+| `freetext` | free-text lessons | – | text similarity |
+| **`full`** | **structured failure lessons** | **yes** | **signature + context check** |
+| `full_nolifecycle` | structured | yes | signature + context, confidence never changes |
+| `full_nosig` | structured | yes | text similarity, no context check |
+
+## Metrics
+
+Success rate, retries (failed checks), tool calls, LLM calls, tokens (printed per task), time, diagnosis accuracy
+(first diagnosis vs. ground-truth family) and **harmful-lesson rate** (tasks where a retrieved
+lesson made things worse). Each result also records `modified_demo` (did the agent edit, rename or
+delete the demo file? A pass with an edited demo is suspect). Report means over seeds, per split.
+
+## Project structure
+
+```
+faa/            agent code (signature, memory, sandbox, tools, llm, prompts, agent)
+benchmark/      package universe, task definitions, builder
+tests/          unit + end-to-end tests
+run_experiment.py, analyze.py
+```
+
+## Roadmap
+
+- [x] Milestone 1: agent loop, memory with lifecycle, sandbox, 16-task benchmark, baselines, analysis
+- [ ] Milestone 2: run the real LLM, tune prompts, grow the benchmark to ~40 tasks (more variants per family)
+- [ ] Milestone 3 (stretch): a handful of real GitHub ML repos inside Docker
+- [ ] Final: results, figures, report

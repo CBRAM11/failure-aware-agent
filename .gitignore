@@ -1,0 +1,12 @@
+.env
+.work/
+results/*
+!results/.gitkeep
+__pycache__/
+*.pyc
+.venv/
+venv/
+benchmark/wheelhouse/
+benchmark/repos/
+benchmark/tasks.json
+.pytest_cache/

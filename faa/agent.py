@@ -1,0 +1,344 @@
+"""The agent loop, built with LangGraph.
+
+            ┌──────────────────────────────────────────────┐
+            ▼                                              │
+  START → verify ──pass / out of attempts──→ learn → END   │
+            │                                              │
+           fail                                            │
+            ▼                                              │
+         diagnose → act ⇄ tools ──(agent says "done")──────┘
+
+verify   : reinstall requirements + run the demo (deterministic, no LLM). Also scores
+           the lessons used in the previous attempt: helped or harmed.
+diagnose : signature + repo context → retrieve lessons (and block contradicted ones) →
+           LLM classifies the failure, may probe with read-only tools, picks lessons.
+act      : LLM applies a fix with tools (the Planner/Executor).
+learn    : after a verified success, turn each failure → fix episode into a lesson.
+
+The graph only orchestrates. The ideas live in signature.py, memory.py and sandbox.py.
+"""
+from __future__ import annotations
+
+import time
+from typing import Any, TypedDict
+
+from langgraph.graph import END, START, StateGraph
+
+from . import prompts as P
+from .llm import parse_json
+from .memory import LessonStore
+from .sandbox import Sandbox
+from .signature import compute_context, extract_signature
+from .tools import ACT_TOOLS, READ_ONLY, describe, execute, schemas
+
+STRUCTURED_MODES = {"full", "full_nolifecycle", "full_nosig"}
+DIAGNOSE_MODES = STRUCTURED_MODES  # "diagnose before retry" is part of our method
+
+
+class AgentState(TypedDict, total=False):
+    task: dict
+    attempt: int                 # number of failed checks so far
+    status: str                  # running | success | failed
+    last_output: str
+    signature: dict
+    diagnosis: dict
+    act_messages: list
+    steps_this_attempt: int
+    pending_lessons: list        # lesson ids used in the current attempt (scored at next verify)
+    episodes: list               # [{signature, actions, resolved}] one per failed check
+    reflections: list
+    events: list                 # human-readable trace
+    tool_calls: int
+    retrieved_ids: list
+    blocked_ids: list
+    helped_ids: list
+    harmed_ids: list
+    diagnoses: list              # predicted categories, one per failure
+
+
+ERROR_LINES = 15  # error lines sent to the LLM (fewer tokens; the cause is almost always at the end)
+
+
+def _tail(text: str, n: int = ERROR_LINES) -> str:
+    return "\n".join(text.strip().splitlines()[-n:])
+
+
+def build_agent(sb: Sandbox, llm, store: LessonStore, max_attempts: int = 5,
+                max_steps: int = 6, verbose: bool = True):
+    mode = store.mode
+
+    def log(state, msg):
+        if verbose:
+            print(f"    {msg}")
+        return state.get("events", []) + [msg]
+
+    # ------------------------------------------------------------------ verify
+    def verify(state: AgentState) -> dict:
+        t = state["task"]
+        # Fresh venv every check: packages the agent pip-installed by hand must not count,
+        # only what the repo itself declares. Otherwise the verifier can be fooled.
+        sb.reset_env()
+        r = sb.run("pip install -r requirements.txt")
+        out = r["output"]
+        if r["ok"]:
+            r = sb.run(t["demo_cmd"])
+            out = r["output"]
+        # Pass only if the marker AND every expected result line appear (whole lines, so
+        # "rows: 40" does not count as "rows: 4"). Printing "DEMO OK" alone is not enough.
+        printed = {line.strip() for line in out.splitlines()}
+        missing = [e for e in t.get("expected_output", []) if e.strip() not in printed]
+        passed = r["ok"] and t["success_marker"] in out and not missing
+        if r["ok"] and not passed:
+            want = [t["success_marker"]] * (t["success_marker"] not in out) + missing
+            out += (f"\n[verifier] the demo exited with code 0, but expected output line(s) missing: "
+                    f"{want}. Fix the setup so the original demo computes these results.")
+        upd: dict[str, Any] = {"last_output": out}
+
+        # Score the lessons the agent relied on during the attempt that just ended.
+        # A lesson "helped" if the check passed or the failure changed into a different one.
+        episodes = [dict(e) for e in state.get("episodes", [])]
+        new_sig = None if passed else extract_signature(out)
+        if episodes:
+            moved_on = passed or new_sig.key != episodes[-1]["signature"]["key"]
+            episodes[-1]["resolved"] = moved_on
+        helped, harmed = list(state.get("helped_ids", [])), list(state.get("harmed_ids", []))
+        for lid in state.get("pending_lessons", []):
+            ok = bool(episodes and episodes[-1]["resolved"])
+            store.record_outcome(lid, helped=ok)
+            (helped if ok else harmed).append(lid)
+        upd.update(helped_ids=helped, harmed_ids=harmed, pending_lessons=[], episodes=episodes)
+
+        if passed:
+            upd["status"] = "success"
+            upd["events"] = log(state, f"[verify] PASS after {state.get('attempt', 0)} failed check(s)")
+            return upd
+        attempt = state.get("attempt", 0) + 1
+        upd["attempt"] = attempt
+        upd["signature"] = new_sig.to_dict() | {"key": new_sig.key}
+        upd["events"] = log(state, f"[verify] FAIL #{attempt}: {new_sig.message[:100]}")
+        if attempt >= max_attempts:
+            upd["status"] = "failed"
+        return upd
+
+    def route_after_verify(state: AgentState) -> str:
+        if state["status"] in ("success", "failed"):
+            return "learn"
+        # Reflexion baseline: reflect on the failed attempt before trying again.
+        if mode == "reflexion" and state.get("episodes"):
+            return "reflect"
+        return "diagnose"
+
+    # ---------------------------------------------------------------- diagnose
+    def diagnose(state: AgentState) -> dict:
+        t = state["task"]
+        from .signature import Signature
+        sig = Signature.from_dict({k: v for k, v in state["signature"].items() if k != "key"})
+        sig.context = compute_context(sig, sb.repo, sb.index)
+        error = _tail(state["last_output"])
+        task_text = f"{t['title']}\n{sb.read_file('requirements.txt')}\n{sb.read_file('README.md')}"
+        relevant, blocked = store.retrieve(sig, error, task_text)
+        events = state.get("events", [])
+        if verbose and (relevant or blocked):
+            for l in relevant:
+                print(f"    [memory] retrieved lesson {l.id} (conf {l.confidence:.2f}, from {l.source_task})")
+            for l, why in blocked:
+                print(f"    [memory] BLOCKED lesson {l.id}: context differs on {why}")
+        events = events + [f"[memory] retrieved {[l.id for l in relevant]} blocked {[l.id for l, _ in blocked]}"]
+
+        # The repo file list goes into ONE prompt per attempt: the diagnose prompt when there is a
+        # diagnose step (it names the files to touch in its proposed fix), otherwise the act prompt.
+        files = sb.list_files()
+        diagnosis: dict = {}
+        if mode in DIAGNOSE_MODES:
+            lessons_block = ""
+            if relevant:
+                lessons_block = "PAST LESSONS THAT MATCH THIS FAILURE:\n" + "\n".join(l.render() for l in relevant)
+            msgs = [{"role": "system", "content": P.DIAGNOSE_SYSTEM.format(categories=", ".join(P.CATEGORIES))},
+                    {"role": "user", "content": P.DIAGNOSE_USER.format(
+                        demo_cmd=t["demo_cmd"], files=files, error=error,
+                        error_type=sig.error_type, pattern=sig.pattern, subject=sig.subject,
+                        context=sig.context, lessons_block=lessons_block)}]
+            tool_calls = state.get("tool_calls", 0)
+            # At most ONE read-only probe, then the JSON answer (with no tools offered).
+            resp = llm.chat(msgs, tools=schemas(READ_ONLY), purpose="diagnose")
+            if resp["tool_calls"]:
+                msgs.append({"role": "assistant", "content": resp["content"], "tool_calls": resp["tool_calls"]})
+                first, *rest = resp["tool_calls"]
+                tool_calls += 1
+                msgs.append({"role": "tool", "tool_call_id": first["id"],
+                             "content": execute(sb, first["name"], first["args"])})
+                for c in rest:  # every tool call needs a reply; only the first one is run
+                    msgs.append({"role": "tool", "tool_call_id": c["id"],
+                                 "content": "SKIPPED: only one probe allowed."})
+                msgs.append({"role": "user", "content": "No more probes. Reply with the JSON now."})
+                resp = llm.chat(msgs, purpose="diagnose")
+            diagnosis = parse_json(resp["content"])
+            events = events + [f"[diagnose] {diagnosis.get('category')}: {diagnosis.get('hypothesis', '')[:100]}"]
+            if verbose:
+                print(f"    [diagnose] {diagnosis.get('category')} -> {diagnosis.get('proposed_fix', '')[:90]}")
+        else:
+            tool_calls = state.get("tool_calls", 0)
+
+        # Which lessons does the agent rely on this attempt?
+        if mode in STRUCTURED_MODES:
+            chosen = [l for l in relevant if l.id in set(diagnosis.get("use_lessons", [l.id for l in relevant]))]
+        else:
+            chosen = relevant
+
+        # Build the act prompt.
+        dblock = ""
+        if diagnosis:
+            dblock = (f"DIAGNOSIS:\nCATEGORY: {diagnosis.get('category')}\nSUBJECT: {sig.subject}\n"
+                      f"Hypothesis: {diagnosis.get('hypothesis')}\nProbe: {diagnosis.get('probe')}\n"
+                      f"Proposed fix: {diagnosis.get('proposed_fix')}\n\n")
+        lblock = ""
+        if chosen:
+            lblock = "LESSONS FROM PAST TASKS (verified fixes):\n" + "\n".join(l.render() for l in chosen) + "\n\n"
+        if blocked and mode in STRUCTURED_MODES:
+            lblock += ("WARNING - these past lessons match the error message but NOT this repo's context, "
+                       "so do NOT apply them:\n" + "\n".join(f"{l.render()}\n  (context differs on {w})"
+                                                            for l, w in blocked) + "\n\n")
+        refl = state.get("reflections", [])
+        rblock = ("YOUR REFLECTIONS ON EARLIER ATTEMPTS:\n" + "\n".join(refl) + "\n\n") if refl else ""
+        hist = [a for e in state.get("episodes", []) for a in e["actions"]]
+        hblock = ("ACTIONS ALREADY TRIED IN THIS TASK:\n" + "\n".join(hist) + "\n\n") if hist else ""
+        # The previous attempt did not change the check's result: say so, and say why that happens.
+        prev = state.get("episodes", [])[-1:] or None
+        if prev and prev[0]["signature"]["key"] == sig.key:
+            hblock += P.NO_CHANGE_NO_ACTIONS if not prev[0]["actions"] else P.NO_CHANGE_NOT_RECORDED
+        fblock = "" if diagnosis else f"Repo files:\n{files}\n\n"
+        expected = "\n".join([t["success_marker"], *t.get("expected_output", [])])
+        user = P.ACT_USER.format(demo_cmd=t["demo_cmd"], expected=expected, files_block=fblock,
+                                 attempt=state["attempt"], error=error, diagnosis_block=dblock,
+                                 lessons_block=lblock, reflections_block=rblock, history_block=hblock)
+        episodes = state.get("episodes", []) + [{"signature": sig.to_dict() | {"key": sig.key},
+                                                 "actions": [], "resolved": False}]
+        return {
+            "diagnosis": diagnosis, "events": events, "tool_calls": tool_calls,
+            "diagnoses": state.get("diagnoses", []) + [diagnosis.get("category", "")],
+            "act_messages": [{"role": "system", "content": P.ACT_SYSTEM}, {"role": "user", "content": user}],
+            "steps_this_attempt": 0, "pending_lessons": [l.id for l in chosen], "episodes": episodes,
+            "retrieved_ids": state.get("retrieved_ids", []) + [l.id for l in relevant],
+            "blocked_ids": state.get("blocked_ids", []) + [l.id for l, _ in blocked],
+        }
+
+    # --------------------------------------------------------------------- act
+    def act(state: AgentState) -> dict:
+        resp = llm.chat(state["act_messages"], tools=schemas(ACT_TOOLS), purpose="act")
+        msg = {"role": "assistant", "content": resp["content"], "tool_calls": resp["tool_calls"]}
+        return {"act_messages": state["act_messages"] + [msg]}
+
+    def route_after_act(state: AgentState) -> str:
+        last = state["act_messages"][-1]
+        if last.get("tool_calls") and state.get("steps_this_attempt", 0) < max_steps:
+            return "tools"
+        return "verify"
+
+    def tools(state: AgentState) -> dict:
+        last = state["act_messages"][-1]
+        msgs = list(state["act_messages"])
+        episodes = [dict(e) for e in state["episodes"]]
+        actions = list(episodes[-1]["actions"])
+        for c in last["tool_calls"]:
+            result = execute(sb, c["name"], c["args"])
+            msgs.append({"role": "tool", "tool_call_id": c["id"], "content": result})
+            if c["name"] not in READ_ONLY:
+                actions.append(describe(c["name"], c["args"]))
+                if verbose:
+                    print(f"    [act] {describe(c['name'], c['args'])[:100]}")
+        episodes[-1]["actions"] = actions
+        return {"act_messages": msgs, "episodes": episodes,
+                "tool_calls": state.get("tool_calls", 0) + len(last["tool_calls"]),
+                "steps_this_attempt": state.get("steps_this_attempt", 0) + 1}
+
+    # -------------------------------------------- reflect (Reflexion baseline)
+    def reflect(state: AgentState) -> dict:
+        # Reflexion: verbal self-reflection on the attempt that just failed, kept for this task only.
+        acts = "\n".join(state["episodes"][-1]["actions"]) or "(none)"
+        resp = llm.chat([{"role": "system", "content": P.REFLECT_SYSTEM},
+                         {"role": "user", "content": P.REFLECT_USER.format(
+                             error=_tail(state["last_output"]), actions=acts)}], purpose="reflect")
+        return {"reflections": state.get("reflections", []) + [resp["content"].strip()[:500]]}
+
+    # ------------------------------------------------------------------- learn
+    def learn(state: AgentState) -> dict:
+        t = state["task"]
+        events = state.get("events", [])
+        success = state["status"] == "success"
+        episodes = state.get("episodes", [])
+        if not store.cross_task:
+            return {"events": events}
+        if mode in STRUCTURED_MODES and success:
+            from .signature import Signature
+            for e in episodes:
+                if not (e["resolved"] and e["actions"]):
+                    continue
+                s = e["signature"]
+                # Context as it was when the failure happened (the fix may have changed the repo since).
+                sig = Signature.from_dict({k: v for k, v in s.items() if k != "key"})
+                resp = llm.chat([{"role": "system", "content": P.LEARN_SYSTEM},
+                                 {"role": "user", "content": P.LEARN_USER.format(
+                                     error_type=sig.error_type, pattern=sig.pattern, subject=sig.subject,
+                                     context=sig.context, message=sig.message,
+                                     actions="\n".join(e["actions"]))}], purpose="learn")
+                data = parse_json(resp["content"])
+                lesson = store.add_structured(sig, data, t["id"])
+                events = events + [f"[learn] stored lesson {lesson.id}: {lesson.fix[:80]}"]
+                if verbose:
+                    print(f"    [learn] stored lesson {lesson.id}: {lesson.fix[:90]}")
+        elif mode == "freetext" and episodes:
+            acts = "\n".join(a for e in episodes for a in e["actions"]) or "(none)"
+            resp = llm.chat([{"role": "system", "content": P.REFLECT_SYSTEM},
+                             {"role": "user", "content": P.REFLECT_USER.format(
+                                 error=_tail(state["last_output"]) if not success else
+                                 episodes[0]["signature"]["message"], actions=acts)}], purpose="reflect")
+            text = (f"{'Solved' if success else 'Failed'}: {episodes[0]['signature']['message']}\n"
+                    f"{resp['content'].strip()[:600]}")
+            store.add_text("freetext", text, t["id"])
+        elif mode == "success_only" and success and episodes:
+            acts = "; ".join(a for e in episodes for a in e["actions"])
+            text = f"{t['title']}\n{sb.read_file('requirements.txt')}\nWorking steps: {acts}"
+            store.add_text("trajectory", text, t["id"])
+        store.save()
+        return {"events": events}
+
+    g = StateGraph(AgentState)
+    for name, fn in [("verify", verify), ("diagnose", diagnose), ("act", act),
+                     ("tools", tools), ("reflect", reflect), ("learn", learn)]:
+        g.add_node(name, fn)
+    g.add_edge(START, "verify")
+    g.add_conditional_edges("verify", route_after_verify,
+                            {"learn": "learn", "diagnose": "diagnose", "reflect": "reflect"})
+    g.add_edge("diagnose", "act")
+    g.add_conditional_edges("act", route_after_act, {"tools": "tools", "verify": "verify"})
+    g.add_edge("tools", "act")
+    g.add_edge("reflect", "diagnose")
+    g.add_edge("learn", END)
+    return g.compile()
+
+
+def run_task(task: dict, sb: Sandbox, llm, store: LessonStore, verbose: bool = True, **kw) -> dict:
+    """Run one task through the graph and return its metrics."""
+    calls0, tin0, tout0 = llm.calls, llm.tokens_in, llm.tokens_out
+    t0 = time.time()
+    demo_file = task.get("demo_file") or task["demo_cmd"].split()[1]
+    demo_before = sb.read_file(demo_file)
+    graph = build_agent(sb, llm, store, verbose=verbose, **kw)
+    final = graph.invoke({"task": task, "attempt": 0, "status": "running"}, {"recursion_limit": 250})
+    tokens_in, tokens_out = llm.tokens_in - tin0, llm.tokens_out - tout0
+    return {
+        # Did the agent edit (or rename/delete) the demo file? A pass with an edited demo is suspect.
+        "modified_demo": sb.read_file(demo_file) != demo_before,
+        "tokens": tokens_in + tokens_out,
+        "task": task["id"], "family": task["family"], "split": task["split"],
+        "success": final["status"] == "success",
+        "retries": final.get("attempt", 0),  # failed checks = fix attempts needed
+        "tool_calls": final.get("tool_calls", 0), "llm_calls": llm.calls - calls0,
+        "tokens_in": tokens_in, "tokens_out": tokens_out,
+        "seconds": round(time.time() - t0, 1),
+        "diagnoses": final.get("diagnoses", []),
+        "diagnosis_correct": (final.get("diagnoses") or [""])[0] == task["family"] if final.get("diagnoses") else None,
+        "retrieved": final.get("retrieved_ids", []), "blocked": final.get("blocked_ids", []),
+        "helped": final.get("helped_ids", []), "harmed": final.get("harmed_ids", []),
+        "events": final.get("events", []),
+    }

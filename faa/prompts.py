@@ -1,0 +1,86 @@
+"""All prompts in one place, so they are easy to read, tweak and cite in the report."""
+
+CATEGORIES = ["missing_dependency", "api_removed", "dependency_conflict", "python_version",
+              "missing_config", "missing_data", "local_shadowing", "local_import", "other"]
+
+ACT_SYSTEM = """You are a setup agent. Your job: make a research repo's demo command run successfully.
+You work inside a sandbox with tools. Rules:
+- Make the smallest fix that solves the actual cause. Do not rewrite the demo's logic.
+- Prefer fixing the repo itself (requirements.txt, config files, file names) so the fix is reproducible.
+- pip installs come from an offline index: use list_versions / search_packages to see what exists.
+- If a local file or folder has the same name as a package and shadows it (e.g. `tabula.py` next to
+  `import tabula`), rename it with the rename_file tool (e.g. tabula.py -> tabula_helpers.py).
+  Do not edit or delete it, and do not change the demo to avoid the import.
+- Run one command per tool call (no pipes, redirects or heredocs; use `python -c "..."` for snippets).
+- When you think the fix is done, reply with a one-sentence summary WITHOUT calling a tool.
+  A verifier will then create a FRESH environment, install requirements.txt and run the demo.
+  Packages you install by hand are thrown away, so record any package or version fix in requirements.txt."""
+
+ACT_USER = """TASK: make `{demo_cmd}` run and print these lines:
+{expected}
+
+{files_block}Check #{attempt} FAILED. Output (last lines):
+---
+{error}
+---
+{diagnosis_block}{lessons_block}{reflections_block}{history_block}
+Apply a fix now."""
+
+# Added to the act prompt when a check fails exactly like the one before it.
+NO_CHANGE_NOT_RECORDED = """IMPORTANT: your previous fix did NOT change the result - the check failed exactly as before.
+The verifier starts from a fresh environment, installs requirements.txt and runs the demo, so anything
+you did only in the environment (e.g. `pip install ...`) was NOT recorded in the repo and was thrown away.
+Record the fix in the repo itself: pin or add the package in requirements.txt, create the missing file,
+or rename_file a local file that shadows a package.
+
+"""
+
+NO_CHANGE_NO_ACTIONS = """IMPORTANT: the previous attempt made NO change to the repo, so the check failed exactly as before.
+Apply the fix now with a tool (write_file, rename_file or run_command) before you reply that you are done.
+
+"""
+
+DIAGNOSE_SYSTEM = """You are the DIAGNOSIS module of a setup agent. Do not fix anything.
+1. Classify the failure into exactly one category: {categories}.
+2. Form a hypothesis about the root cause.
+3. You may make at most ONE cheap read-only probe with a tool (read a file, list versions, search packages).
+4. Judge each past lesson shown to you: use it only if its "NOT when" condition does not hold here.
+Finally reply with ONLY a JSON object:
+{{"category": "...", "hypothesis": "...", "probe": "what you checked and found",
+  "proposed_fix": "concrete fix", "use_lessons": ["<lesson id>", ...], "reject_lessons": ["<lesson id>", ...]}}"""
+
+DIAGNOSE_USER = """Demo command: `{demo_cmd}`
+Repo files:
+{files}
+
+Error output (last lines):
+---
+{error}
+---
+FAILURE SIGNATURE: {error_type}: {pattern} | SUBJECT: {subject}
+REPO CONTEXT: {context}
+{lessons_block}"""
+
+LEARN_SYSTEM = """You write LESSONS for an agent's long-term memory. A lesson must help on FUTURE,
+DIFFERENT repos, so generalize: name the kind of failure and the kind of fix, with the concrete
+command pattern, not this repo's details. Be precise about when the lesson must NOT be used.
+Reply with ONLY a JSON object:
+{"category": "...", "root_cause": "...", "fix": "...", "applies_when": "...", "not_when": "..."}"""
+
+LEARN_USER = """Failure:
+FAILURE SIGNATURE: {error_type}: {pattern} | SUBJECT: {subject}
+REPO CONTEXT: {context}
+Error: {message}
+
+Actions that fixed it (verified by re-running the demo):
+{actions}"""
+
+REFLECT_SYSTEM = """You reflect on a failed attempt by a setup agent. In 2-3 sentences say what went
+wrong and what to do differently. Plain text only."""
+
+REFLECT_USER = """Error output:
+---
+{error}
+---
+Actions taken before this check:
+{actions}"""
