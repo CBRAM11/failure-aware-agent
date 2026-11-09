@@ -75,7 +75,7 @@ def build_agent(sb: Sandbox, llm, store: LessonStore, max_attempts: int = 5,
     # ------------------------------------------------------------------ verify
     def verify(state: AgentState) -> dict:
         t = state["task"]
-        # Fresh venv every check: packages the agent pip-installed by hand must not count,
+        # Reset the venv to its fresh state every check: packages the agent pip-installed by hand must not count,
         # only what the repo itself declares. Otherwise the verifier can be fooled.
         sb.reset_env()
         r = sb.run("pip install -r requirements.txt")

@@ -124,6 +124,27 @@ class TestSandbox(unittest.TestCase):
         finally:
             sb.cleanup()
 
+    def test_reset_env_fast_path_and_fallback(self):
+        from faa.sandbox import Sandbox
+        sb = Sandbox(BENCH / "repos" / "t06", Path(tempfile.mkdtemp()) / "w", BENCH / "wheelhouse")
+        try:
+            # Fast path: pip-installed packages are uninstalled without rebuilding the venv.
+            self.assertTrue(sb.run("pip install vecmath==1.9.0 colorlite")["ok"])
+            sb.reset_env()
+            self.assertEqual(sb.env_rebuilds, 0)
+            self.assertNotIn("vecmath", sb.run("pip freeze")["output"])
+            # Fallback: a module written straight into site-packages (invisible to pip freeze)
+            # must not survive either.
+            code = ("import sysconfig, pathlib; "
+                    "(pathlib.Path(sysconfig.get_paths()['purelib']) / 'sneaky.py').write_text('X = 1')")
+            self.assertTrue(sb.run(f'python -c "{code}"')["ok"])
+            self.assertTrue(sb.run('python -c "import sneaky"')["ok"])
+            sb.reset_env()
+            self.assertEqual(sb.env_rebuilds, 1)
+            self.assertFalse(sb.run('python -c "import sneaky"')["ok"])
+        finally:
+            sb.cleanup()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -32,17 +33,74 @@ class Sandbox:
         bindir = "Scripts" if os.name == "nt" else "bin"
         exe = "python.exe" if os.name == "nt" else "python"
         self.python = str(self.venv / bindir / exe)
-        self.reset_env()
+        self.env_rebuilds = 0  # how often reset_env had to fall back to a full rebuild
+        self._make_venv()
         self.index = json.loads((self.wheelhouse / "index.json").read_text())
         self.commands_run = 0
 
-    def reset_env(self):
-        """Throw away the venv and make an empty one. The verifier calls this before every check,
-        so only fixes recorded in the repo (e.g. requirements.txt) count, not packages the agent
-        installed by hand."""
+    # ---------------------------------------------------------- environment
+    def _make_venv(self):
         if self.venv.exists():
             shutil.rmtree(self.venv)
         subprocess.run([sys.executable, "-m", "venv", str(self.venv)], check=True, capture_output=True)
+        self._baseline = self._freeze()
+        self._baseline_site = self._site_entries()
+
+    def _freeze(self) -> dict | None:
+        """{normalized name: freeze line} of everything installed (pip included), or None if
+        some line can't be parsed (e.g. an editable install)."""
+        p = subprocess.run([self.python, "-m", "pip", "--disable-pip-version-check", "freeze", "--all"],
+                           capture_output=True, text=True, env=self._env(), stdin=subprocess.DEVNULL)
+        if p.returncode != 0:
+            return None
+        pkgs = {}
+        for line in p.stdout.splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            m = re.match(r"^([A-Za-z0-9][A-Za-z0-9._-]*)\s*(==|@)", line)
+            if not m:
+                return None
+            pkgs[re.sub(r"[-_.]+", "-", m.group(1)).lower()] = line
+        return pkgs
+
+    def _site_entries(self) -> set:
+        sites = list(self.venv.glob("Lib/site-packages")) + list(self.venv.glob("lib/python*/site-packages"))
+        return {f"{s.name}/{p.name}" for s in sites for p in s.iterdir()}
+
+    def reset_env(self):
+        """Bring the venv back to its freshly created state. The verifier calls this before every
+        check, so only fixes recorded in the repo (e.g. requirements.txt) count, not packages the
+        agent installed by hand.
+
+        Fast path: uninstall every package that is not in the baseline `pip freeze` (one pip call).
+        Falls back to deleting and recreating the venv if a baseline package was changed or removed,
+        if freeze output can't be parsed, or if site-packages still differs afterwards (e.g. files
+        written there directly), so the "nothing hand-installed survives" guarantee always holds."""
+        current = self._freeze() if self.venv.exists() else None
+        if current is None or self._baseline is None or \
+                any(current.get(name) != line for name, line in self._baseline.items()):
+            return self._rebuild()
+        extra = [name for name in current if name not in self._baseline]
+        if extra:
+            p = subprocess.run([self.python, "-m", "pip", "--disable-pip-version-check", "uninstall", "-y",
+                                *extra], capture_output=True, text=True, env=self._env(),
+                               stdin=subprocess.DEVNULL)
+            if p.returncode != 0:
+                return self._rebuild()
+        if self._site_entries() != self._baseline_site:
+            return self._rebuild()
+
+    def _rebuild(self):
+        self.env_rebuilds += 1
+        self._make_venv()
+
+    @staticmethod
+    def _env() -> dict:
+        env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV")}
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        env["PYTHONIOENCODING"] = "utf-8"
+        return env
 
     # ------------------------------------------------------------ commands
     def _translate(self, cmd: str) -> list[str]:
@@ -82,13 +140,10 @@ class Sandbox:
             argv = self._translate(cmd)
         except ValueError as e:
             return {"ok": False, "exit_code": -1, "output": f"REFUSED: {e}"}
-        env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV")}
-        env["PYTHONDONTWRITEBYTECODE"] = "1"
-        env["PYTHONIOENCODING"] = "utf-8"
         try:
             # stdin=DEVNULL: a command that reads stdin (e.g. `python -`) must not hang on our terminal.
             p = subprocess.run(argv, cwd=self.repo, capture_output=True, text=True,
-                               timeout=self.timeout, env=env, stdin=subprocess.DEVNULL)
+                               timeout=self.timeout, env=self._env(), stdin=subprocess.DEVNULL)
             out = (p.stdout or "") + (p.stderr or "")
             code = p.returncode
         except subprocess.TimeoutExpired:

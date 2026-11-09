@@ -19,7 +19,7 @@ START → verify ─pass / out of attempts→ learn → END
 
 | Component | File | What it does |
 |---|---|---|
-| Verifier | `faa/agent.py` (verify) | Builds a **fresh venv**, installs `requirements.txt` and runs the demo; passes only if it prints `DEMO OK` **and** every line in the task's `expected_output` (the real computed results). No LLM, and packages the agent installed by hand are thrown away, so it can't be fooled. Scores lessons used in the last attempt as helped or harmed. |
+| Verifier | `faa/agent.py` (verify) | Resets the venv to its **fresh state** (uninstalls everything not in the baseline `pip freeze`; rebuilds if anything else changed), installs `requirements.txt` and runs the demo; passes only if it prints `DEMO OK` **and** every line in the task's `expected_output` (the real computed results). No LLM, and packages the agent installed by hand are thrown away, so it can't be fooled. Scores lessons used in the last attempt as helped or harmed. |
 | Diagnose | `faa/agent.py` (diagnose) | Failure signature → retrieve lessons → **block lessons whose context contradicts this repo** → LLM classifies the cause (may probe read-only). |
 | Planner/Executor | `faa/agent.py` (act, tools) | LLM applies a fix with sandboxed tools. |
 | Learn | `faa/agent.py` (learn) | After a verified success, each failure→fix episode becomes a lesson. |
