@@ -146,6 +146,18 @@ class TestSandbox(unittest.TestCase):
             sb.cleanup()
 
 
+class TestConsole(unittest.TestCase):
+    def test_model_text_with_non_cp1252_chars_prints_when_redirected(self):
+        # pilot32b died on print() of a reply containing U+2011 with stdout redirected (cp1252 on Windows).
+        import os
+        import subprocess
+        env = {k: v for k, v in os.environ.items() if k not in ("PYTHONIOENCODING", "PYTHONUTF8")}
+        code = "import run_experiment as R; R.utf8_console(); print('framekit\\u20112.0 \\u2192 ok')"
+        p = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True)
+        self.assertEqual(p.returncode, 0, p.stderr.decode(errors="replace"))
+        self.assertIn("framekit", p.stdout.decode("utf-8"))
+
+
 class TestTaskOrder(unittest.TestCase):
     def test_each_seed_gets_its_own_order_with_splits_kept(self):
         import json

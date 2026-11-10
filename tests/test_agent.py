@@ -159,6 +159,34 @@ class TestAgentLoop(unittest.TestCase):
         self.assertEqual(out["tool_calls"][0]["name"], "rename_file")
         self.assertIn("'read_file' is not available now", llm.chat_model.seen[1][-1].content)
 
+    def test_persistent_hidden_tool_calls_end_the_turn_instead_of_crashing(self):
+        # pilot32b, t31: gpt-oss called hidden read tools 6 times in a row; the task crashed.
+        from faa.agent import act_tools_for
+        from faa.llm import LangChainLLM
+        from faa.tools import schemas
+
+        class Err(Exception):
+            body = {"error": {"code": "tool_use_failed",
+                              "failed_generation": '{"name": "search_packages", "arguments": {"query": "x"}}'}}
+
+        class AlwaysHidden:
+            calls = 0
+
+            def bind_tools(self, tools):
+                return self
+
+            def invoke(self, msgs):
+                self.calls += 1
+                raise Err("Error code: 400 - tool_use_failed: attempted to call tool 'search_packages' "
+                          "which was not in request.tools")
+
+        llm = LangChainLLM.__new__(LangChainLLM)
+        llm.provider, llm.model, llm.chat_model = "groq", "fake", AlwaysHidden()
+        llm.min_interval, llm._last, llm.calls, llm.tokens_in, llm.tokens_out = 0, 0.0, 0, 0, 0
+        out = llm.chat([{"role": "user", "content": "fix it"}], tools=schemas(act_tools_for(6, 6)))
+        self.assertEqual(out, {"content": "", "tool_calls": []})
+        self.assertEqual(llm.chat_model.calls, 6)
+
     def test_rewritten_demo_fails_and_is_flagged(self):
         # An agent that "fixes" t02 by rewriting the demo to just print the marker must not pass.
         from faa.agent import run_task

@@ -143,6 +143,13 @@ class LangChainLLM:
                     print("      [llm] model called a tool although none were offered -> asking again", flush=True)
                     messages = list(messages) + [{"role": "user", "content": NO_TOOLS_REMINDER}]
                     continue
+                if "tool_use_failed" in msg:
+                    # Still calling unavailable tools after every retry: treat it as "no usable reply"
+                    # (no tool calls, empty text). The act step then ends the attempt and the verifier
+                    # checks as usual, instead of the whole task crashing on a provider 400.
+                    print("      [llm] model kept calling unavailable tools -> giving up on this reply", flush=True)
+                    self.calls += 1
+                    return {"content": "", "tool_calls": []}
                 # Include the exception type and any status code: some errors (e.g. timeouts)
                 # have an empty message, which used to slip past the keyword check below.
                 status = getattr(e, "status_code", None) or getattr(e, "code", None)

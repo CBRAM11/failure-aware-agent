@@ -11,8 +11,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 os.environ.setdefault("FAA_MIN_INTERVAL", "0")
-from run_experiment import load_env  # noqa: E402
+from run_experiment import load_env, utf8_console  # noqa: E402
 
+utf8_console()
 load_env()
 from faa.llm import make_llm  # noqa: E402
 from faa.tools import schemas  # noqa: E402

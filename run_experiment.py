@@ -30,6 +30,16 @@ from faa.sandbox import Sandbox  # noqa: E402
 BENCH = ROOT / "benchmark"
 
 
+def utf8_console():
+    """Print model text safely. On Windows, stdout redirected to a file/pipe defaults to cp1252, and a
+    single character like U+2011 (non-breaking hyphen) in an LLM reply used to crash the whole run."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+
+
 def load_env():
     env = ROOT / ".env"
     if env.exists():
@@ -72,6 +82,7 @@ def main():
                          "results file, skip tasks already completed and append the rest. Lets a run that "
                          "hit a daily quota be finished on another day.")
     args = ap.parse_args()
+    utf8_console()
     load_env()
     if args.resume and not (ROOT / "results" / args.run).is_dir():
         sys.exit(f"--resume: no run named '{args.run}' in results/. Pass the name of the run to continue "
