@@ -50,8 +50,15 @@ def main():
     ap.add_argument("--run", default=time.strftime("%Y%m%d-%H%M%S"))
     ap.add_argument("--quiet", action="store_true")
     ap.add_argument("--keep-memory", action="store_true", help="continue from this run's saved memory")
+    ap.add_argument("--resume", action="store_true",
+                    help="continue an interrupted run (needs --run <name>): load its saved memory, keep its "
+                         "results file, skip tasks already completed and append the rest. Lets a run that "
+                         "hit a daily quota be finished on another day.")
     args = ap.parse_args()
     load_env()
+    if args.resume and not (ROOT / "results" / args.run).is_dir():
+        sys.exit(f"--resume: no run named '{args.run}' in results/. Pass the name of the run to continue "
+                 "with --run <name>.")
 
     if not (BENCH / "tasks.json").exists():
         sys.exit("Benchmark not built. Run: python benchmark/build_benchmark.py")
@@ -73,13 +80,25 @@ def main():
                 order.sort(key=lambda t: rank[t["split"]])
             llm = make_llm(args.llm, args.model)
             mem_path = out_dir / f"memory_{mode}_seed{seed}.json"
-            if mem_path.exists() and not args.keep_memory:
+            if mem_path.exists() and not (args.keep_memory or args.resume):
                 mem_path.unlink()  # every (mode, seed) run starts with empty memory
             store = LessonStore(mem_path, mode=mode)
             log_path = out_dir / f"{mode}_seed{seed}.jsonl"
-            print(f"\n=== mode={mode} seed={seed} llm={llm.provider}:{llm.model} -> {log_path.name}")
-            with open(log_path, "w") as log:
+            done = set()
+            if args.resume and log_path.exists():
+                # Keep finished tasks (successes and real failures); drop rows of tasks that were
+                # interrupted by the quota, so they run again and are not counted twice.
+                rows = [json.loads(l) for l in log_path.read_text().splitlines() if l.strip()]
+                kept = [r for r in rows if not r.get("aborted")]
+                log_path.write_text("".join(json.dumps(r) + "\n" for r in kept))
+                done = {r["task"] for r in kept}
+            print(f"\n=== mode={mode} seed={seed} llm={llm.provider}:{llm.model} -> {log_path.name}"
+                  + (f" (resuming: {len(done)} task(s) already done)" if args.resume else ""))
+            with open(log_path, "a" if args.resume else "w") as log:
                 for i, task in enumerate(order, 1):
+                    if task["id"] in done:
+                        print(f"\n[{i}/{len(order)}] {task['id']} already done, skipping")
+                        continue
                     print(f"\n[{i}/{len(order)}] {task['id']} ({task['split']}, {task['family']}): {task['title']}")
                     sb = Sandbox(BENCH / task["repo"], work / f"{mode}-{seed}-{task['id']}", BENCH / "wheelhouse")
                     try:
@@ -100,6 +119,7 @@ def main():
                             sys.exit(f"\nDaily token quota used up during {task['id']}; stopped the run. "
                                      f"{len(order) - i} task(s) not started.\n"
                                      + (f"Groq says: try again in {m.group(1).rstrip('.')}.\n" if m else "")
+                                     + f"Continue later with the same arguments plus: --resume --run {args.run}\n"
                                      + f"  {msg[:300]}")
                         if any(k in msg for k in ("NOT_FOUND", "API key", "API_KEY", "PERMISSION_DENIED",
                                                   "401", "403", "invalid_api_key", "model_not_found")):

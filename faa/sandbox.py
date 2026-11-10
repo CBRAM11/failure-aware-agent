@@ -164,6 +164,17 @@ class Sandbox:
                        for p in self.repo.rglob("*") if p.is_file())
         return "\n".join(files)
 
+    def snapshot(self, max_bytes: int = 50_000) -> dict:
+        """{relative path: text} of every small text file in the repo (used to diff an attempt's changes)."""
+        out = {}
+        for p in self.repo.rglob("*"):
+            if p.is_file() and p.stat().st_size <= max_bytes:
+                try:
+                    out[str(p.relative_to(self.repo)).replace("\\", "/")] = p.read_text(encoding="utf-8")
+                except (UnicodeDecodeError, OSError):
+                    pass
+        return out
+
     def read_file(self, rel: str) -> str:
         try:
             return self._path(rel).read_text()[:MAX_OUTPUT]

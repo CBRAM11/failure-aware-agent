@@ -68,6 +68,9 @@ python run_experiment.py --llm gemini --modes full --tasks t01 t02 t06 t08
 # 3. The full experiment
 python run_experiment.py --llm gemini --modes none reflexion success_only freetext full full_nolifecycle full_nosig --seeds 3 --run main
 python analyze.py results/main            # tables + learning_curve.png + retries_by_split.png
+
+# 4. A run stopped by a daily free-tier quota: continue it on another day
+python run_experiment.py --llm groq --modes full --resume --run <run name>
 ```
 
 Memory files (`results/<run>/memory_<mode>_seed<k>.json`) are human-readable. Open one to see

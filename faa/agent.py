@@ -19,6 +19,7 @@ The graph only orchestrates. The ideas live in signature.py, memory.py and sandb
 """
 from __future__ import annotations
 
+import difflib
 import time
 from typing import Any, TypedDict
 
@@ -55,6 +56,8 @@ class AgentState(TypedDict, total=False):
     harmed_ids: list
     diagnoses: list              # predicted categories, one per failure
     file_errors: list            # tool calls that named a file that does not exist
+    reads_this_attempt: int      # read-only act calls this attempt (own cap: max_reads)
+    rounds_this_attempt: int     # act turns this attempt (hard stop)
 
 
 ERROR_LINES = 15  # error lines sent to the LLM (fewer tokens; the cause is almost always at the end)
@@ -73,8 +76,55 @@ def _tail(text: str, n: int = ERROR_LINES) -> str:
     return "\n".join(text.strip().splitlines()[-n:])
 
 
+MAX_DIFF_CHARS = 3000
+
+
+def repo_diff(before: dict, after: dict) -> str:
+    """Unified diff between two repo snapshots ({path: text}). A file that disappeared while an
+    identical one appeared is shown as a rename, so `rename_file` fixes are recorded too."""
+    added = {p: t for p, t in after.items() if p not in before}
+    renames = []
+    for old in sorted(p for p in before if p not in after):
+        new = next((p for p in sorted(added) if added[p] == before[old]), None)
+        if new is not None:
+            renames.append((old, new))
+            del added[new]
+    in_rename = {p for pair in renames for p in pair}
+    parts = [f"rename {old} -> {new}\n" for old, new in renames]
+    for path in sorted(set(before) | set(after)):
+        a, b = before.get(path), after.get(path)
+        if path in in_rename or a == b:
+            continue
+        parts.append("".join(difflib.unified_diff(
+            (a or "").splitlines(keepends=True), (b or "").splitlines(keepends=True),
+            fromfile=f"a/{path}" if a is not None else "/dev/null",
+            tofile=f"b/{path}" if b is not None else "/dev/null")))
+    diff = "".join(x if x.endswith("\n") else x + "\n" for x in parts if x)
+    return diff if len(diff) <= MAX_DIFF_CHARS else diff[:MAX_DIFF_CHARS] + "\n...[diff truncated]\n"
+
+
+KEEP_FULL_TOOL_RESULTS = 2
+
+
+def compact_history(messages: list, keep: int = KEEP_FULL_TOOL_RESULTS) -> list:
+    """Copy of the act conversation where only the last `keep` tool results stay in full; older
+    ones are cut to one line (the model already acted on them, and resending them costs tokens)."""
+    tool_idx = [i for i, m in enumerate(messages) if m["role"] == "tool"]
+    old = set(tool_idx[:-keep] if keep else tool_idx)
+    out = []
+    for i, m in enumerate(messages):
+        text = str(m.get("content") or "")
+        if i in old and ("\n" in text.strip() or len(text) > 120):
+            first = text.strip().splitlines()[0][:100] if text.strip() else ""
+            m = dict(m, content=f"[older result shortened, {len(text)} chars] {first}")
+        out.append(m)
+    return out
+
+
 def build_agent(sb: Sandbox, llm, store: LessonStore, max_attempts: int = 5,
-                max_steps: int = 6, verbose: bool = True):
+                max_steps: int = 6, max_reads: int = 6, verbose: bool = True):
+    """max_steps: calls that change something (write/rename/run) per attempt;
+    max_reads: read-only calls (list_files, read_file, list_versions, search_packages) per attempt."""
     mode = store.mode
 
     def log(state, msg):
@@ -85,6 +135,10 @@ def build_agent(sb: Sandbox, llm, store: LessonStore, max_attempts: int = 5,
     # ------------------------------------------------------------------ verify
     def verify(state: AgentState) -> dict:
         t = state["task"]
+        # Record what the attempt that just ended changed in the repo (before anything else runs).
+        episodes = [dict(e) for e in state.get("episodes", [])]
+        if episodes and "before" in episodes[-1]:
+            episodes[-1]["diff"] = repo_diff(episodes[-1].pop("before"), sb.snapshot())
         # Reset the venv to its fresh state every check: packages the agent pip-installed by hand must not count,
         # only what the repo itself declares. Otherwise the verifier can be fooled.
         sb.reset_env()
@@ -106,7 +160,6 @@ def build_agent(sb: Sandbox, llm, store: LessonStore, max_attempts: int = 5,
 
         # Score the lessons the agent relied on during the attempt that just ended.
         # A lesson "helped" if the check passed or the failure changed into a different one.
-        episodes = [dict(e) for e in state.get("episodes", [])]
         new_sig = None if passed else extract_signature(out)
         if episodes:
             moved_on = passed or new_sig.key != episodes[-1]["signature"]["key"]
@@ -221,18 +274,22 @@ def build_agent(sb: Sandbox, llm, store: LessonStore, max_attempts: int = 5,
         prev = state.get("episodes", [])[-1:] or None
         if prev and prev[0]["signature"]["key"] == sig.key:
             hblock += P.NO_CHANGE_NO_ACTIONS if not prev[0]["actions"] else P.NO_CHANGE_NOT_RECORDED
-        fblock = "" if diagnosis else f"Repo files:\n{files}\n\n"
+        # The act step gets the file list too, so it does not spend its read-only calls on list_files.
+        fblock = f"Repo files:\n{files}\n\n"
         expected = "\n".join([t["success_marker"], *t.get("expected_output", [])])
         user = P.ACT_USER.format(demo_cmd=t["demo_cmd"], expected=expected, files_block=fblock,
                                  attempt=state["attempt"], error=error, diagnosis_block=dblock,
-                                 lessons_block=lblock, reflections_block=rblock, history_block=hblock)
+                                 lessons_block=lblock, reflections_block=rblock, history_block=hblock,
+                                 max_reads=max_reads, max_steps=max_steps)
+        # "before" is a snapshot of the repo at the start of this attempt; verify turns it into a diff.
         episodes = state.get("episodes", []) + [{"signature": sig.to_dict() | {"key": sig.key},
-                                                 "actions": [], "resolved": False}]
+                                                 "actions": [], "resolved": False, "before": sb.snapshot()}]
         return {
             "diagnosis": diagnosis, "events": events, "tool_calls": tool_calls,
             "diagnoses": state.get("diagnoses", []) + [diagnosis.get("category", "")],
             "act_messages": [{"role": "system", "content": P.ACT_SYSTEM}, {"role": "user", "content": user}],
-            "steps_this_attempt": 0, "pending_lessons": [l.id for l in chosen], "episodes": episodes,
+            "steps_this_attempt": 0, "reads_this_attempt": 0, "rounds_this_attempt": 0,
+            "pending_lessons": [l.id for l in chosen], "episodes": episodes,
             "retrieved_ids": state.get("retrieved_ids", []) + [l.id for l in relevant],
             "blocked_ids": state.get("blocked_ids", []) + [l.id for l, _ in blocked],
             "file_errors": state.get("file_errors", []) + probe_errors,
@@ -240,13 +297,17 @@ def build_agent(sb: Sandbox, llm, store: LessonStore, max_attempts: int = 5,
 
     # --------------------------------------------------------------------- act
     def act(state: AgentState) -> dict:
-        resp = llm.chat(state["act_messages"], tools=schemas(ACT_TOOLS), purpose="act")
+        # Full history stays in the state; the model gets older tool results cut to one line.
+        resp = llm.chat(compact_history(state["act_messages"]), tools=schemas(ACT_TOOLS), purpose="act")
         msg = {"role": "assistant", "content": resp["content"], "tool_calls": resp["tool_calls"]}
         return {"act_messages": state["act_messages"] + [msg]}
 
     def route_after_act(state: AgentState) -> str:
+        # Only calls that change something count toward max_steps; read-only calls have their own cap
+        # (enforced in `tools`). The round limit stops a model that keeps asking after both caps are hit.
         last = state["act_messages"][-1]
-        if last.get("tool_calls") and state.get("steps_this_attempt", 0) < max_steps:
+        if (last.get("tool_calls") and state.get("steps_this_attempt", 0) < max_steps
+                and state.get("rounds_this_attempt", 0) < max_steps + max_reads + 2):
             return "tools"
         return "verify"
 
@@ -256,11 +317,23 @@ def build_agent(sb: Sandbox, llm, store: LessonStore, max_attempts: int = 5,
         episodes = [dict(e) for e in state["episodes"]]
         actions = list(episodes[-1]["actions"])
         events, file_errors = list(state.get("events", [])), list(state.get("file_errors", []))
+        steps, reads, executed = state.get("steps_this_attempt", 0), state.get("reads_this_attempt", 0), 0
         for c in last["tool_calls"]:
+            read_only = c["name"] in READ_ONLY
+            if read_only and reads >= max_reads:
+                msgs.append({"role": "tool", "tool_call_id": c["id"], "content":
+                             f"SKIPPED: read-only limit reached ({max_reads} per attempt). "
+                             "Apply the fix now with write_file, rename_file or run_command."})
+                events.append(f"[act-skip] {describe(c['name'], c['args'])[:120]}")
+                continue
             result = execute(sb, c["name"], c["args"])
+            executed += 1
             msgs.append({"role": "tool", "tool_call_id": c["id"], "content": result})
             events.append(f"[act-call] {describe(c['name'], c['args'])[:120]}")
-            if c["name"] not in READ_ONLY:
+            if read_only:
+                reads += 1
+            else:
+                steps += 1
                 actions.append(describe(c["name"], c["args"]))
                 if verbose:
                     print(f"    [act] {describe(c['name'], c['args'])[:100]}")
@@ -271,8 +344,9 @@ def build_agent(sb: Sandbox, llm, store: LessonStore, max_attempts: int = 5,
                     print(f"    [act] WRONG FILE NAME? {bad[:110]}")
         episodes[-1]["actions"] = actions
         return {"act_messages": msgs, "episodes": episodes, "events": events, "file_errors": file_errors,
-                "tool_calls": state.get("tool_calls", 0) + len(last["tool_calls"]),
-                "steps_this_attempt": state.get("steps_this_attempt", 0) + 1}
+                "tool_calls": state.get("tool_calls", 0) + executed,
+                "steps_this_attempt": steps, "reads_this_attempt": reads,
+                "rounds_this_attempt": state.get("rounds_this_attempt", 0) + 1}
 
     # -------------------------------------------- reflect (Reflexion baseline)
     def reflect(state: AgentState) -> dict:
@@ -303,7 +377,8 @@ def build_agent(sb: Sandbox, llm, store: LessonStore, max_attempts: int = 5,
                                  {"role": "user", "content": P.LEARN_USER.format(
                                      error_type=sig.error_type, pattern=sig.pattern, subject=sig.subject,
                                      context=sig.context, message=sig.message,
-                                     actions="\n".join(e["actions"]))}], purpose="learn")
+                                     actions="\n".join(e["actions"]),
+                                     diff=e.get("diff") or "(no file changes)")}], purpose="learn")
                 data = parse_json(resp["content"])
                 lesson = store.add_structured(sig, data, t["id"])
                 events = events + [f"[learn] stored lesson {lesson.id}: {lesson.fix[:80]}"]

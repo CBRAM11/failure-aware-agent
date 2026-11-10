@@ -146,5 +146,59 @@ class TestSandbox(unittest.TestCase):
             sb.cleanup()
 
 
+class TestResume(unittest.TestCase):
+    def test_resume_skips_done_tasks_and_reruns_aborted(self):
+        # Fake sandbox / agent so this runs in a second: only the --resume bookkeeping is tested.
+        import json
+        import shutil
+        import run_experiment as R
+
+        class FakeSandbox:
+            def __init__(self, *a, **k):
+                pass
+
+            def cleanup(self):
+                pass
+
+        ran = []
+
+        def fake_run_task(task, sb, llm, store, **kw):
+            ran.append(task["id"])
+            store.add_text("trajectory", f"lesson from {task['id']}", task["id"])
+            store.save()
+            return {"task": task["id"], "family": task["family"], "split": task["split"], "success": True}
+
+        run_name = "test-resume-tmp"
+        out = ROOT / "results" / run_name
+        shutil.rmtree(out, ignore_errors=True)
+        argv, sandbox, rt = sys.argv, R.Sandbox, R.run_task
+        R.Sandbox, R.run_task = FakeSandbox, fake_run_task
+        try:
+            base = ["run_experiment.py", "--llm", "scripted", "--modes", "success_only", "--quiet",
+                    "--tasks", "t01", "t02", "t03", "--run", run_name]
+            sys.argv = base
+            R.main()
+            log = out / "success_only_seed0.jsonl"
+            # Pretend the run stopped on the quota during t02: t01 done, t02 aborted, t03 not started.
+            rows = [json.loads(l) for l in log.read_text().splitlines()]
+            log.write_text(json.dumps(rows[0]) + "\n" + json.dumps(
+                {"task": "t02", "success": None, "aborted": True}) + "\n")
+            ran.clear()
+            sys.argv = base + ["--resume"]
+            R.main()
+            self.assertEqual(ran, ["t02", "t03"])                  # t01 skipped
+            rows = [json.loads(l) for l in log.read_text().splitlines()]
+            self.assertEqual([r["task"] for r in rows], ["t01", "t02", "t03"])
+            self.assertFalse(any(r.get("aborted") for r in rows))
+            mem = json.loads((out / "memory_success_only_seed0.json").read_text())
+            self.assertEqual(len(mem), 3 + 2)                      # day-1 memory kept, + t02/t03 rerun
+            sys.argv = ["run_experiment.py", "--llm", "scripted", "--resume", "--run", "no-such-run"]
+            with self.assertRaises(SystemExit):
+                R.main()
+        finally:
+            sys.argv, R.Sandbox, R.run_task = argv, sandbox, rt
+            shutil.rmtree(out, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()

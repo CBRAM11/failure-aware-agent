@@ -24,6 +24,8 @@ ACT_USER = """TASK: make `{demo_cmd}` run and print these lines:
 {error}
 ---
 {diagnosis_block}{lessons_block}{reflections_block}{history_block}
+Limits this attempt: {max_reads} read-only calls (list_files, read_file, list_versions, search_packages)
+and {max_steps} calls that change something (write_file, rename_file, run_command).
 Apply a fix now."""
 
 # Added to the act prompt when a check fails exactly like the one before it.
@@ -63,7 +65,9 @@ REPO CONTEXT: {context}
 
 LEARN_SYSTEM = """You write LESSONS for an agent's long-term memory. A lesson must help on FUTURE,
 DIFFERENT repos, so generalize: name the kind of failure and the kind of fix, with the concrete
-command pattern, not this repo's details. Be precise about when the lesson must NOT be used.
+command pattern, not this repo's details. Base the fix on the DIFF you are given - it is exactly what
+changed - and do not invent package names or versions that are not in it.
+Be precise about when the lesson must NOT be used.
 Reply with ONLY a JSON object:
 {"category": "...", "root_cause": "...", "fix": "...", "applies_when": "...", "not_when": "..."}"""
 
@@ -73,7 +77,10 @@ REPO CONTEXT: {context}
 Error: {message}
 
 Actions that fixed it (verified by re-running the demo):
-{actions}"""
+{actions}
+
+Exact change to the repo files during that attempt (unified diff; "rename a -> b" = file renamed):
+{diff}"""
 
 REFLECT_SYSTEM = """You reflect on a failed attempt by a setup agent. In 2-3 sentences say what went
 wrong and what to do differently. Plain text only."""

@@ -25,9 +25,17 @@ class TestAgentLoop(unittest.TestCase):
         from faa.memory import LessonStore
         from faa.sandbox import Sandbox
 
+        class RecordingLLM(ScriptedLLM):
+            learn_prompts = []
+
+            def chat(self, messages, tools=None, purpose="act"):
+                if purpose == "learn":
+                    self.learn_prompts.append(messages[-1]["content"])
+                return super().chat(messages, tools, purpose)
+
         tasks = {t["id"]: t for t in json.loads((BENCH / "tasks.json").read_text())}
         tmp = Path(tempfile.mkdtemp())
-        llm, store = ScriptedLLM(), LessonStore(tmp / "mem.json", mode="full")
+        llm, store = RecordingLLM(), LessonStore(tmp / "mem.json", mode="full")
 
         def run(tid):
             sb = Sandbox(BENCH / tasks[tid]["repo"], tmp / tid, BENCH / "wheelhouse")
@@ -39,6 +47,9 @@ class TestAgentLoop(unittest.TestCase):
         first = run("t02")                       # learns: API removed -> pin older version
         self.assertTrue(first["success"])
         self.assertEqual(len(store.active), 1)
+        # The learn step sees the real change, not just "write_file requirements.txt".
+        self.assertIn("+tabula<2", llm.learn_prompts[-1])
+        self.assertIn("-tabula", llm.learn_prompts[-1])
         near = run("t06")                        # same kind of failure, different package
         self.assertTrue(near["success"])
         self.assertTrue(near["retrieved"])
@@ -47,6 +58,63 @@ class TestAgentLoop(unittest.TestCase):
         self.assertTrue(trap["success"])
         self.assertFalse(any(r["modified_demo"] for r in (first, near, trap)))
         self.assertGreater(first["tokens"], -1)
+        self.assertIn("rename tabula.py -> tabula_helpers.py", llm.learn_prompts[-1])
+
+    def test_read_only_calls_have_their_own_cap(self):
+        # The t08 failure mode seen with gpt-oss: lots of reading before the fix. Reads must not use
+        # up the act step limit, extra reads past the cap are skipped, and the fix still happens.
+        from faa.agent import run_task
+        from faa.memory import LessonStore
+        from faa.sandbox import Sandbox
+
+        reads = [("list_files", {}), ("read_file", {"path": "demo.py"}), ("read_file", {"path": "tabula.py"}),
+                 ("read_file", {"path": "requirements.txt"}), ("search_packages", {"query": "tabula"}),
+                 ("list_versions", {"package": "tabula"}), ("read_file", {"path": "data.csv"}),
+                 ("read_file", {"path": "README.md"})]                       # 8 reads: 2 over the cap
+
+        class ReaderLLM:
+            provider, model = "reader", "reader"
+            calls = tokens_in = tokens_out = 0
+            act_prompts = []
+            learn_prompt = ""
+
+            def chat(self, messages, tools=None, purpose="act"):
+                self.calls += 1
+                if purpose == "diagnose":
+                    return {"content": '{"category": "local_shadowing"}', "tool_calls": []}
+                if purpose == "learn":
+                    self.learn_prompt = messages[-1]["content"]
+                    return {"content": "{}", "tool_calls": []}
+                self.act_prompts.append(messages)
+                step = sum(m["role"] == "assistant" for m in messages)
+                if step < len(reads):
+                    name, args = reads[step]
+                elif step == len(reads):
+                    name, args = "rename_file", {"src": "tabula.py", "dst": "tabula_helpers.py"}
+                else:
+                    return {"content": "done", "tool_calls": []}
+                return {"content": "", "tool_calls": [{"id": f"c{step}", "name": name, "args": args}]}
+
+        task = next(t for t in json.loads((BENCH / "tasks.json").read_text()) if t["id"] == "t08")
+        tmp = Path(tempfile.mkdtemp())
+        sb = Sandbox(BENCH / task["repo"], tmp / "t08", BENCH / "wheelhouse")
+        llm = ReaderLLM()
+        try:
+            res = run_task(task, sb, llm, LessonStore(tmp / "m.json", mode="full"), verbose=False)
+        finally:
+            sb.cleanup()
+        self.assertTrue(res["success"])
+        self.assertEqual(res["retries"], 1)                       # fixed in the first attempt
+        self.assertEqual(res["tool_calls"], 6 + 1)                # 6 reads run, 2 skipped, 1 rename
+        self.assertEqual(sum(e.startswith("[act-skip]") for e in res["events"]), 2)
+        self.assertIn("Repo files:", llm.act_prompts[0][1]["content"])
+        # Only the last 2 tool results are sent in full; older ones are one line.
+        last = llm.act_prompts[-1]
+        tool_msgs = [m["content"] for m in last if m["role"] == "tool"]
+        self.assertTrue(all(c.startswith("[older result shortened") or "\n" not in c.strip()
+                            for c in tool_msgs[:-2]))
+        self.assertGreaterEqual(sum(c.startswith("[older result shortened") for c in tool_msgs), 3)
+        self.assertIn("rename tabula.py -> tabula_helpers.py", llm.learn_prompt)
 
     def test_rewritten_demo_fails_and_is_flagged(self):
         # An agent that "fixes" t02 by rewriting the demo to just print the marker must not pass.
