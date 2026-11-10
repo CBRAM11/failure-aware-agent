@@ -54,9 +54,19 @@ class AgentState(TypedDict, total=False):
     helped_ids: list
     harmed_ids: list
     diagnoses: list              # predicted categories, one per failure
+    file_errors: list            # tool calls that named a file that does not exist
 
 
 ERROR_LINES = 15  # error lines sent to the LLM (fewer tokens; the cause is almost always at the end)
+
+
+def _file_error(name: str, args: dict, result: str) -> str | None:
+    """A tool call that named a file that isn't there (or a path it may not use), else None."""
+    if name in ("read_file", "write_file", "rename_file") and result.startswith("ERROR"):
+        return f"{describe(name, args)} -> {result[:100]}"
+    if name == "run_command" and "can't open file" in result:
+        return f"{describe(name, args)} -> {result.splitlines()[-1][:100]}"
+    return None
 
 
 def _tail(text: str, n: int = ERROR_LINES) -> str:
@@ -148,6 +158,7 @@ def build_agent(sb: Sandbox, llm, store: LessonStore, max_attempts: int = 5,
         # The repo file list goes into ONE prompt per attempt: the diagnose prompt when there is a
         # diagnose step (it names the files to touch in its proposed fix), otherwise the act prompt.
         files = sb.list_files()
+        probe_errors: list = []
         diagnosis: dict = {}
         if mode in DIAGNOSE_MODES:
             lessons_block = ""
@@ -165,8 +176,12 @@ def build_agent(sb: Sandbox, llm, store: LessonStore, max_attempts: int = 5,
                 msgs.append({"role": "assistant", "content": resp["content"], "tool_calls": resp["tool_calls"]})
                 first, *rest = resp["tool_calls"]
                 tool_calls += 1
-                msgs.append({"role": "tool", "tool_call_id": first["id"],
-                             "content": execute(sb, first["name"], first["args"])})
+                probe_result = execute(sb, first["name"], first["args"])
+                events = events + [f"[probe] {describe(first['name'], first['args'])[:120]}"]
+                bad = _file_error(first["name"], first["args"], probe_result)
+                if bad:
+                    probe_errors.append(f"diagnose: {bad}")
+                msgs.append({"role": "tool", "tool_call_id": first["id"], "content": probe_result})
                 for c in rest:  # every tool call needs a reply; only the first one is run
                     msgs.append({"role": "tool", "tool_call_id": c["id"],
                                  "content": "SKIPPED: only one probe allowed."})
@@ -220,6 +235,7 @@ def build_agent(sb: Sandbox, llm, store: LessonStore, max_attempts: int = 5,
             "steps_this_attempt": 0, "pending_lessons": [l.id for l in chosen], "episodes": episodes,
             "retrieved_ids": state.get("retrieved_ids", []) + [l.id for l in relevant],
             "blocked_ids": state.get("blocked_ids", []) + [l.id for l, _ in blocked],
+            "file_errors": state.get("file_errors", []) + probe_errors,
         }
 
     # --------------------------------------------------------------------- act
@@ -239,15 +255,22 @@ def build_agent(sb: Sandbox, llm, store: LessonStore, max_attempts: int = 5,
         msgs = list(state["act_messages"])
         episodes = [dict(e) for e in state["episodes"]]
         actions = list(episodes[-1]["actions"])
+        events, file_errors = list(state.get("events", [])), list(state.get("file_errors", []))
         for c in last["tool_calls"]:
             result = execute(sb, c["name"], c["args"])
             msgs.append({"role": "tool", "tool_call_id": c["id"], "content": result})
+            events.append(f"[act-call] {describe(c['name'], c['args'])[:120]}")
             if c["name"] not in READ_ONLY:
                 actions.append(describe(c["name"], c["args"]))
                 if verbose:
                     print(f"    [act] {describe(c['name'], c['args'])[:100]}")
+            bad = _file_error(c["name"], c["args"], result)
+            if bad:
+                file_errors.append(f"act: {bad}")
+                if verbose:
+                    print(f"    [act] WRONG FILE NAME? {bad[:110]}")
         episodes[-1]["actions"] = actions
-        return {"act_messages": msgs, "episodes": episodes,
+        return {"act_messages": msgs, "episodes": episodes, "events": events, "file_errors": file_errors,
                 "tool_calls": state.get("tool_calls", 0) + len(last["tool_calls"]),
                 "steps_this_attempt": state.get("steps_this_attempt", 0) + 1}
 
@@ -340,5 +363,7 @@ def run_task(task: dict, sb: Sandbox, llm, store: LessonStore, verbose: bool = T
         "diagnosis_correct": (final.get("diagnoses") or [""])[0] == task["family"] if final.get("diagnoses") else None,
         "retrieved": final.get("retrieved_ids", []), "blocked": final.get("blocked_ids", []),
         "helped": final.get("helped_ids", []), "harmed": final.get("harmed_ids", []),
+        "file_errors": final.get("file_errors", []),
+        "stored": [e.split()[3].rstrip(":") for e in final.get("events", []) if e.startswith("[learn] stored lesson")],
         "events": final.get("events", []),
     }

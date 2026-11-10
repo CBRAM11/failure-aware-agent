@@ -12,6 +12,7 @@ import argparse
 import json
 import os
 import random
+import re
 import sys
 import time
 from pathlib import Path
@@ -86,6 +87,20 @@ def main():
                                        max_attempts=args.max_attempts)
                     except Exception as e:  # keep the run going; record the crash
                         msg = str(e)
+                        if "Daily free-tier quota" in msg:
+                            # Every remaining task would fail the same way: stop instead of logging fake failures.
+                            # The interrupted task is recorded as aborted (success=None) so analysis ignores it.
+                            sb.cleanup()
+                            log.write(json.dumps({"task": task["id"], "family": task["family"],
+                                                  "split": task["split"], "success": None, "aborted": True,
+                                                  "error": msg[:500], "order": i, "mode": mode, "seed": seed,
+                                                  "llm": f"{llm.provider}:{llm.model}"}) + "\n")
+                            store.save()
+                            m = re.search(r"try again in ([\dhms.]+)", msg)
+                            sys.exit(f"\nDaily token quota used up during {task['id']}; stopped the run. "
+                                     f"{len(order) - i} task(s) not started.\n"
+                                     + (f"Groq says: try again in {m.group(1).rstrip('.')}.\n" if m else "")
+                                     + f"  {msg[:300]}")
                         if any(k in msg for k in ("NOT_FOUND", "API key", "API_KEY", "PERMISSION_DENIED",
                                                   "401", "403", "invalid_api_key", "model_not_found")):
                             # Setup problem (wrong model name / key): every task would fail the same way.
