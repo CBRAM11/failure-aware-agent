@@ -28,6 +28,10 @@ Limits this attempt: {max_reads} read-only calls (list_files, read_file, list_ve
 and {max_steps} calls that change something (write_file, rename_file, run_command).
 Apply a fix now."""
 
+# Appended to the result of a hand-run `pip install <pkg>` (anything but `pip install -r requirements.txt`).
+HAND_INSTALL_NOTE = ("NOTE: this install is temporary; the verifier starts from a fresh environment. "
+                     "Record it in requirements.txt.")
+
 # Added to the act prompt when a check fails exactly like the one before it.
 NO_CHANGE_NOT_RECORDED = """IMPORTANT: your previous fix did NOT change the result - the check failed exactly as before.
 The verifier starts from a fresh environment, installs requirements.txt and runs the demo, so anything
@@ -64,9 +68,13 @@ REPO CONTEXT: {context}
 {lessons_block}"""
 
 LEARN_SYSTEM = """You write LESSONS for an agent's long-term memory. A lesson must help on FUTURE,
-DIFFERENT repos, so generalize: name the kind of failure and the kind of fix, with the concrete
-command pattern, not this repo's details. Base the fix on the DIFF you are given - it is exactly what
-changed - and do not invent package names or versions that are not in it.
+DIFFERENT repos, so generalize: name the kind of failure and the kind of fix. Base the fix on the
+DIFF you are given - it is exactly what changed - and do not invent package names or versions that
+are not in it. The "fix" field must contain BOTH:
+  1. the general rule, and
+  2. a concrete example copied from the diff, introduced with "e.g.".
+  Example: "Pin the package below the version that removed the API in requirements.txt, e.g. tabula<2."
+  Example: "Rename the local file that shadows the package, e.g. tabula.py -> tabula_helpers.py."
 Be precise about when the lesson must NOT be used.
 Reply with ONLY a JSON object:
 {"category": "...", "root_cause": "...", "fix": "...", "applies_when": "...", "not_when": "..."}"""

@@ -17,6 +17,8 @@ import time
 
 REQUEST_TIMEOUT = float(os.getenv("FAA_TIMEOUT", 90))   # seconds per LLM request
 DEBUG = os.getenv("FAA_DEBUG", "0") == "1"
+NO_TOOLS_REMINDER = ("Tools are not available for this reply. Do not call any tool. "
+                     "Answer directly in plain text (only the JSON object, if one was asked for).")
 DEFAULT_MODELS = {"gemini": "gemini-3.8-flash", "groq": "openai/gpt-oss-120b"}
 
 
@@ -118,6 +120,12 @@ class LangChainLLM:
                         print("      [llm] invalid tool call -> retrying without tools", flush=True)
                         model, tools = self.chat_model, None
                         continue
+                elif "tool_use_failed" in msg and attempt < 5:
+                    # No tools were offered, but the model called one anyway (Groq: "Tool choice is none,
+                    # but model called a tool"). Ask again with an explicit reminder.
+                    print("      [llm] model called a tool although none were offered -> asking again", flush=True)
+                    messages = list(messages) + [{"role": "user", "content": NO_TOOLS_REMINDER}]
+                    continue
                 # Include the exception type and any status code: some errors (e.g. timeouts)
                 # have an empty message, which used to slip past the keyword check below.
                 status = getattr(e, "status_code", None) or getattr(e, "code", None)

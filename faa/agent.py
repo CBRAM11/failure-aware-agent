@@ -20,6 +20,7 @@ The graph only orchestrates. The ideas live in signature.py, memory.py and sandb
 from __future__ import annotations
 
 import difflib
+import shlex
 import time
 from typing import Any, TypedDict
 
@@ -56,6 +57,8 @@ class AgentState(TypedDict, total=False):
     harmed_ids: list
     diagnoses: list              # predicted categories, one per failure
     file_errors: list            # tool calls that named a file that does not exist
+    neutral_ids: list            # lessons used in an attempt that changed no repo files (not scored)
+    confidence_changes: list     # human-readable log of every lesson score change
     reads_this_attempt: int      # read-only act calls this attempt (own cap: max_reads)
     rounds_this_attempt: int     # act turns this attempt (hard stop)
 
@@ -69,6 +72,23 @@ def _file_error(name: str, args: dict, result: str) -> str | None:
         return f"{describe(name, args)} -> {result[:100]}"
     if name == "run_command" and "can't open file" in result:
         return f"{describe(name, args)} -> {result.splitlines()[-1][:100]}"
+    return None
+
+
+PIP_INSPECT = {"show", "list", "freeze", "check"}
+PIP_CHANGE = {"install", "uninstall"}
+
+
+def _pip_args(cmd: str) -> list | None:
+    """The pip arguments of `pip ...` / `python -m pip ...` (e.g. ["install", "tabula<2"]), else None."""
+    try:
+        parts = shlex.split(cmd, posix=True)
+    except ValueError:
+        return None
+    if parts[:1] in (["pip"], ["pip3"]):
+        return parts[1:] or None
+    if parts[:1] in (["python"], ["python3"]) and parts[1:3] == ["-m", "pip"]:
+        return parts[3:] or None
     return None
 
 
@@ -165,11 +185,28 @@ def build_agent(sb: Sandbox, llm, store: LessonStore, max_attempts: int = 5,
             moved_on = passed or new_sig.key != episodes[-1]["signature"]["key"]
             episodes[-1]["resolved"] = moved_on
         helped, harmed = list(state.get("helped_ids", [])), list(state.get("harmed_ids", []))
+        neutral, changes = list(state.get("neutral_ids", [])), list(state.get("confidence_changes", []))
+        # Fair scoring: an attempt that changed no repo files (only hand installs or inspection) did
+        # not really try the lesson, so a failure there says nothing about it -> neutral, no change.
+        changed_repo = bool(episodes and episodes[-1].get("diff"))
         for lid in state.get("pending_lessons", []):
             ok = bool(episodes and episodes[-1]["resolved"])
-            store.record_outcome(lid, helped=ok)
-            (helped if ok else harmed).append(lid)
-        upd.update(helped_ids=helped, harmed_ids=harmed, pending_lessons=[], episodes=episodes)
+            lesson = store.get(lid)
+            before = lesson.confidence if lesson else None
+            if not ok and not changed_repo:
+                neutral.append(lid)
+                note = f"{lid}: neutral (attempt changed no repo files), confidence stays {before:.2f}"
+            else:
+                store.record_outcome(lid, helped=ok)
+                (helped if ok else harmed).append(lid)
+                after = store.get(lid).confidence
+                note = (f"{lid}: {'helped' if ok else 'harmed'} {before:.2f} -> {after:.2f}"
+                        + (" (retired)" if store.get(lid).retired else ""))
+            changes.append(f"fix attempt {state.get('attempt', 0)}: {note}")
+            if verbose:
+                print(f"    [memory] lesson {note}")
+        upd.update(helped_ids=helped, harmed_ids=harmed, neutral_ids=neutral, confidence_changes=changes,
+                   pending_lessons=[], episodes=episodes)
 
         if passed:
             upd["status"] = "success"
@@ -319,17 +356,28 @@ def build_agent(sb: Sandbox, llm, store: LessonStore, max_attempts: int = 5,
         events, file_errors = list(state.get("events", [])), list(state.get("file_errors", []))
         steps, reads, executed = state.get("steps_this_attempt", 0), state.get("reads_this_attempt", 0), 0
         for c in last["tool_calls"]:
-            read_only = c["name"] in READ_ONLY
-            if read_only and reads >= max_reads:
+            cmd = str(c["args"].get("command", "")) if c["name"] == "run_command" else ""
+            pip = _pip_args(cmd) if cmd else None
+            looks_read_only = c["name"] in READ_ONLY or bool(pip and pip[0] in PIP_INSPECT)
+            if looks_read_only and reads >= max_reads:
                 msgs.append({"role": "tool", "tool_call_id": c["id"], "content":
                              f"SKIPPED: read-only limit reached ({max_reads} per attempt). "
                              "Apply the fix now with write_file, rename_file or run_command."})
                 events.append(f"[act-skip] {describe(c['name'], c['args'])[:120]}")
                 continue
+            repo_before = sb.snapshot() if cmd else None
             result = execute(sb, c["name"], c["args"])
             executed += 1
+            if pip and pip[0] == "install" and not ({"-r", "--requirement"} & set(pip)):
+                result += "\n" + P.HAND_INSTALL_NOTE
             msgs.append({"role": "tool", "tool_call_id": c["id"], "content": result})
             events.append(f"[act-call] {describe(c['name'], c['args'])[:120]}")
+            # A command counts as a read when it changed neither the repo nor the installed packages
+            # (`python -c "print(...)"`, `python demo.py`, `pip show ...`): it only inspected something.
+            if cmd:
+                read_only = not (pip and pip[0] in PIP_CHANGE) and sb.snapshot() == repo_before
+            else:
+                read_only = c["name"] in READ_ONLY
             if read_only:
                 reads += 1
             else:
@@ -422,14 +470,22 @@ def run_task(task: dict, sb: Sandbox, llm, store: LessonStore, verbose: bool = T
     demo_file = task.get("demo_file") or task["demo_cmd"].split()[1]
     demo_before = sb.read_file(demo_file)
     graph = build_agent(sb, llm, store, verbose=verbose, **kw)
-    final = graph.invoke({"task": task, "attempt": 0, "status": "running"}, {"recursion_limit": 250})
+    # stream() instead of invoke() so the last state is still known if a node raises.
+    final: dict = {}
+    crash = None
+    try:
+        for final in graph.stream({"task": task, "attempt": 0, "status": "running"},
+                                  {"recursion_limit": 250}, stream_mode="values"):
+            pass
+    except Exception as e:  # noqa: BLE001 - re-raised below with the partial result attached
+        crash = e
     tokens_in, tokens_out = llm.tokens_in - tin0, llm.tokens_out - tout0
-    return {
+    result = {
         # Did the agent edit (or rename/delete) the demo file? A pass with an edited demo is suspect.
         "modified_demo": sb.read_file(demo_file) != demo_before,
         "tokens": tokens_in + tokens_out,
         "task": task["id"], "family": task["family"], "split": task["split"],
-        "success": final["status"] == "success",
+        "success": final.get("status") == "success",
         "retries": final.get("attempt", 0),  # failed checks = fix attempts needed
         "tool_calls": final.get("tool_calls", 0), "llm_calls": llm.calls - calls0,
         "tokens_in": tokens_in, "tokens_out": tokens_out,
@@ -438,7 +494,20 @@ def run_task(task: dict, sb: Sandbox, llm, store: LessonStore, verbose: bool = T
         "diagnosis_correct": (final.get("diagnoses") or [""])[0] == task["family"] if final.get("diagnoses") else None,
         "retrieved": final.get("retrieved_ids", []), "blocked": final.get("blocked_ids", []),
         "helped": final.get("helped_ids", []), "harmed": final.get("harmed_ids", []),
+        "neutral": final.get("neutral_ids", []),
+        "confidence_changes": final.get("confidence_changes", []),
         "file_errors": final.get("file_errors", []),
         "stored": [e.split()[3].rstrip(":") for e in final.get("events", []) if e.startswith("[learn] stored lesson")],
+        # What each fix attempt changed in the repo (unified diff; "" = nothing changed).
+        # (An attempt cut short by a crash still has its start snapshot: diff that against now.)
+        "attempt_diffs": [{"attempt": i, "failure": e["signature"]["key"],
+                           "diff": e.get("diff", repo_diff(e["before"], sb.snapshot()) if "before" in e else "")}
+                          for i, e in enumerate(final.get("episodes", []), 1)],
         "events": final.get("events", []),
     }
+    if crash is not None:
+        # The runner decides what a crash means (quota -> stop the run; otherwise mark the task crashed),
+        # and can still log everything that happened before it.
+        crash.faa_partial = result
+        raise crash
+    return result

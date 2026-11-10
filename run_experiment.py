@@ -87,9 +87,9 @@ def main():
             done = set()
             if args.resume and log_path.exists():
                 # Keep finished tasks (successes and real failures); drop rows of tasks that were
-                # interrupted by the quota, so they run again and are not counted twice.
+                # interrupted by the quota or by a crash, so they run again and are not counted twice.
                 rows = [json.loads(l) for l in log_path.read_text().splitlines() if l.strip()]
-                kept = [r for r in rows if not r.get("aborted")]
+                kept = [r for r in rows if not (r.get("aborted") or r.get("crashed"))]
                 log_path.write_text("".join(json.dumps(r) + "\n" for r in kept))
                 done = {r["task"] for r in kept}
             print(f"\n=== mode={mode} seed={seed} llm={llm.provider}:{llm.model} -> {log_path.name}"
@@ -110,10 +110,10 @@ def main():
                             # Every remaining task would fail the same way: stop instead of logging fake failures.
                             # The interrupted task is recorded as aborted (success=None) so analysis ignores it.
                             sb.cleanup()
-                            log.write(json.dumps({"task": task["id"], "family": task["family"],
-                                                  "split": task["split"], "success": None, "aborted": True,
-                                                  "error": msg[:500], "order": i, "mode": mode, "seed": seed,
-                                                  "llm": f"{llm.provider}:{llm.model}"}) + "\n")
+                            log.write(json.dumps(dict(getattr(e, "faa_partial", {}), **{
+                                "task": task["id"], "family": task["family"], "split": task["split"],
+                                "success": None, "aborted": True, "error": msg[:500], "order": i, "mode": mode,
+                                "seed": seed, "llm": f"{llm.provider}:{llm.model}"})) + "\n")
                             store.save()
                             m = re.search(r"try again in ([\dhms.]+)", msg)
                             sys.exit(f"\nDaily token quota used up during {task['id']}; stopped the run. "
@@ -127,8 +127,12 @@ def main():
                             sb.cleanup()
                             sys.exit(f"\nLLM setup error, stopping the run:\n  {msg[:400]}\n"
                                      "Fix: check the API key in .env, or set FAA_MODEL=<a current model> in .env.")
-                        res = {"task": task["id"], "family": task["family"], "split": task["split"],
-                               "success": False, "retries": args.max_attempts, "error": repr(e)[:500]}
+                        # An unexpected error (e.g. a provider 400) is not an agent failure: mark the task
+                        # crashed (success=None, so analysis leaves it out and --resume reruns it) and keep
+                        # whatever happened before the crash (retries so far, events, diffs).
+                        res = dict(getattr(e, "faa_partial", {}))
+                        res.update(task=task["id"], family=task["family"], split=task["split"],
+                                   success=None, crashed=True, error=repr(e)[:1000])
                         print(f"    [error] {e!r}")
                     finally:
                         sb.cleanup()
@@ -136,7 +140,8 @@ def main():
                                memory_size=len(store.active))
                     log.write(json.dumps(res) + "\n")
                     log.flush()
-                    print(f"    => {'SUCCESS' if res['success'] else 'FAILED'} | retries={res.get('retries')} "
+                    status = "CRASHED" if res.get("crashed") else ("SUCCESS" if res["success"] else "FAILED")
+                    print(f"    => {status} | retries={res.get('retries')} "
                           f"tool_calls={res.get('tool_calls', '-')} llm_calls={res.get('llm_calls', '-')} "
                           f"tokens={res.get('tokens', '-')}"
                           + (" | MODIFIED DEMO" if res.get("modified_demo") else ""))
