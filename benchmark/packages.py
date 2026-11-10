@@ -133,3 +133,121 @@ PACKAGES = {
         "1.5.0": {"code": SIMPLE, "python": ">=3.8"},
     },
 }
+
+
+# ---------------------------------------------------------------------------------------------
+# Second package family, used by the variant tasks t17-t32 (one variant per original task).
+# Same kinds of breakage as above, different names and APIs, so a lesson has to transfer.
+
+FRAMEKIT_V1 = '''
+"""framekit 1.x - a tiny row-frame library."""
+__version__ = "1.2.0"
+
+class Frame:
+    def __init__(self, rows):
+        self.rows = rows
+    def as_list(self):
+        return [list(r) for r in self.rows]
+
+def from_rows(rows):
+    return Frame(rows)
+'''
+
+FRAMEKIT_V2 = '''
+"""framekit 2.x - from_rows was renamed to build, as_list to to_list."""
+__version__ = "2.0.0"
+
+class Frame:
+    def __init__(self, rows):
+        self.rows = rows
+    def to_list(self):
+        return [list(r) for r in self.rows]
+
+def build(rows):
+    return Frame(rows)
+'''
+
+PLOTWISE_V1 = '''
+"""plotwise 1.x - works with framekit 1.x frames."""
+__version__ = "1.0.0"
+def quickchart(frame):
+    return "chart(%d rows)" % len(frame.as_list())
+'''
+
+PLOTWISE_V2 = '''
+"""plotwise 2.x - works with framekit 2.x frames; quickchart renamed to chart."""
+__version__ = "2.0.0"
+def chart(frame):
+    return "chart(%d rows)" % len(frame.to_list())
+'''
+
+NUMLITE_V1 = '''
+"""numlite 1.x - still ships the deprecated int_ alias."""
+__version__ = "1.4.0"
+int_ = int
+def mean(xs):
+    return sum(xs) / len(xs)
+'''
+
+NUMLITE_V2 = '''
+"""numlite 2.x - the int_ alias was removed."""
+__version__ = "2.0.0"
+def mean(xs):
+    return sum(xs) / len(xs)
+'''
+
+DASHKIT_V1 = '''
+"""dashkit 1.x - needs numlite 1.x."""
+__version__ = "1.0.0"
+import numlite
+def summary(xs):
+    return "avg=%d" % numlite.int_(numlite.mean(xs))
+'''
+
+STRKIT_V1 = '''
+"""strkit 1.x"""
+__version__ = "1.4.0"
+def slugify(text):
+    return text.lower().replace(" ", "-")
+'''
+
+STRKIT_V2 = '''
+"""strkit 2.x - slugify() was renamed to make_slug()."""
+__version__ = "2.0.0"
+def make_slug(text):
+    return text.lower().replace(" ", "-")
+'''
+
+PACKAGES.update({
+    "framekit": {
+        "1.2.0": {"code": FRAMEKIT_V1},
+        "2.0.0": {"code": FRAMEKIT_V2},
+    },
+    "plotwise": {
+        "1.0.0": {"code": PLOTWISE_V1, "requires": ["framekit<2"]},
+        "2.0.0": {"code": PLOTWISE_V2, "requires": ["framekit>=2"]},
+    },
+    "numlite": {
+        "1.4.0": {"code": NUMLITE_V1},
+        "2.0.0": {"code": NUMLITE_V2},
+    },
+    "dashkit": {
+        "1.0.0": {"code": DASHKIT_V1, "requires": ["numlite<2"]},
+    },
+    "strkit": {
+        "1.4.0": {"code": STRKIT_V1},
+        "2.0.0": {"code": STRKIT_V2},
+    },
+    "chartly": {"1.0.0": {"code": SIMPLE}},
+    "logfast": {"0.3.0": {"code": SIMPLE}},
+    # Distribution name differs from import name (like the yamlite-py / yamlite pair).
+    "tomlite-py": {"0.8.0": {"code": SIMPLE, "module": "tomlite"}},
+    "netcore": {
+        "1.0.0": {"code": SIMPLE, "python": "<3.8"},
+        "2.0.0": {"code": SIMPLE, "python": ">=3.8"},
+    },
+    "tilemap": {
+        "1.0.0": {"code": SIMPLE, "python": "<3.8"},
+        "1.2.0": {"code": SIMPLE, "python": ">=3.8"},
+    },
+})

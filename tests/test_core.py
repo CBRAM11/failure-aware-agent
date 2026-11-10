@@ -146,6 +146,22 @@ class TestSandbox(unittest.TestCase):
             sb.cleanup()
 
 
+class TestTaskOrder(unittest.TestCase):
+    def test_each_seed_gets_its_own_order_with_splits_kept(self):
+        import json
+        from run_experiment import SPLIT_RANK, task_order
+        tasks = json.loads((BENCH / "tasks.json").read_text())
+        orders = [[t["id"] for t in task_order(tasks, seed)] for seed in range(3)]
+        self.assertEqual(len({tuple(o) for o in orders}), 3)                 # different per seed
+        self.assertEqual(orders[0], [t["id"] for t in task_order(tasks, 0)])  # same seed, same order
+        for seed in range(3):
+            ranks = [SPLIT_RANK[t["split"]] for t in task_order(tasks, seed)]
+            self.assertEqual(ranks, sorted(ranks))                             # train -> near/trap -> far
+            self.assertEqual(sorted(orders[seed]), sorted(t["id"] for t in tasks))
+        unshuffled = [t["id"] for t in task_order(tasks, 0, shuffle=False)]
+        self.assertEqual(unshuffled, [t["id"] for t in sorted(tasks, key=lambda t: SPLIT_RANK[t["split"]])])
+
+
 class TestResume(unittest.TestCase):
     def test_resume_skips_done_tasks_and_reruns_aborted(self):
         # Fake sandbox / agent so this runs in a second: only the --resume bookkeeping is tested.
@@ -175,7 +191,7 @@ class TestResume(unittest.TestCase):
         R.Sandbox, R.run_task = FakeSandbox, fake_run_task
         try:
             base = ["run_experiment.py", "--llm", "scripted", "--modes", "success_only", "--quiet",
-                    "--tasks", "t01", "t02", "t03", "--run", run_name]
+                    "--no-shuffle", "--tasks", "t01", "t02", "t03", "--run", run_name]
             sys.argv = base
             R.main()
             log = out / "success_only_seed0.jsonl"

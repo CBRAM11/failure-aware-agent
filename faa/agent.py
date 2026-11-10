@@ -75,6 +75,12 @@ def _file_error(name: str, args: dict, result: str) -> str | None:
     return None
 
 
+def act_tools_for(reads_used: int, max_reads: int) -> list:
+    """Tools offered to the act step: all of them, or only the ones that change something
+    (write_file, rename_file, run_command) once the read-only cap is used up."""
+    return ACT_TOOLS if reads_used < max_reads else [t for t in ACT_TOOLS if t not in READ_ONLY]
+
+
 PIP_INSPECT = {"show", "list", "freeze", "check"}
 PIP_CHANGE = {"install", "uninstall"}
 
@@ -335,7 +341,10 @@ def build_agent(sb: Sandbox, llm, store: LessonStore, max_attempts: int = 5,
     # --------------------------------------------------------------------- act
     def act(state: AgentState) -> dict:
         # Full history stays in the state; the model gets older tool results cut to one line.
-        resp = llm.chat(compact_history(state["act_messages"]), tools=schemas(ACT_TOOLS), purpose="act")
+        # Once the read-only cap is used up, the read-only tools are no longer offered at all
+        # (the model kept asking for them even when every extra read was answered "SKIPPED").
+        offered = act_tools_for(state.get("reads_this_attempt", 0), max_reads)
+        resp = llm.chat(compact_history(state["act_messages"]), tools=schemas(offered), purpose="act")
         msg = {"role": "assistant", "content": resp["content"], "tool_calls": resp["tool_calls"]}
         return {"act_messages": state["act_messages"] + [msg]}
 

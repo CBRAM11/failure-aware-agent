@@ -76,6 +76,7 @@ class TestAgentLoop(unittest.TestCase):
             provider, model = "reader", "reader"
             calls = tokens_in = tokens_out = 0
             act_prompts = []
+            offered = []          # tool names offered on each act call
             learn_prompt = ""
 
             def chat(self, messages, tools=None, purpose="act"):
@@ -86,6 +87,7 @@ class TestAgentLoop(unittest.TestCase):
                     self.learn_prompt = messages[-1]["content"]
                     return {"content": "{}", "tool_calls": []}
                 self.act_prompts.append(messages)
+                self.offered.append({t["function"]["name"] for t in tools})
                 step = sum(m["role"] == "assistant" for m in messages)
                 if step < len(reads):
                     name, args = reads[step]
@@ -115,6 +117,47 @@ class TestAgentLoop(unittest.TestCase):
                             for c in tool_msgs[:-2]))
         self.assertGreaterEqual(sum(c.startswith("[older result shortened") for c in tool_msgs), 3)
         self.assertIn("rename tabula.py -> tabula_helpers.py", llm.learn_prompt)
+        # The read-only tools are offered for the first 6 act calls only; after the 6th read
+        # just write_file, rename_file and run_command remain.
+        from faa.tools import READ_ONLY
+        self.assertTrue(all(set(READ_ONLY) <= names for names in llm.offered[:6]))
+        self.assertTrue(llm.offered[6:])
+        self.assertTrue(all(names == {"write_file", "rename_file", "run_command"} for names in llm.offered[6:]))
+
+    def test_hidden_tool_call_is_asked_again(self):
+        # After the cap the model may still call read_file; Groq then rejects the reply. That must not be
+        # taken as the final answer: the model is told which tools are available and asked again.
+        from faa.agent import act_tools_for
+        from faa.llm import LangChainLLM
+        from faa.tools import schemas
+
+        class Resp:
+            content, usage_metadata = "", {}
+            tool_calls = [{"name": "rename_file", "args": {"src": "a.py", "dst": "b.py"}, "id": "r1"}]
+
+        class Err(Exception):
+            body = {"error": {"code": "tool_use_failed",
+                              "failed_generation": '{"name": "read_file", "arguments": {"path": "x.py"}}'}}
+
+        class FakeModel:
+            seen = []
+
+            def bind_tools(self, tools):
+                return self
+
+            def invoke(self, msgs):
+                self.seen.append(msgs)
+                if len(self.seen) == 1:
+                    raise Err("Error code: 400 - tool_use_failed: attempted to call tool 'read_file' "
+                              "which was not in request.tools")
+                return Resp()
+
+        llm = LangChainLLM.__new__(LangChainLLM)
+        llm.provider, llm.model, llm.chat_model = "groq", "fake", FakeModel()
+        llm.min_interval, llm._last, llm.calls, llm.tokens_in, llm.tokens_out = 0, 0.0, 0, 0, 0
+        out = llm.chat([{"role": "user", "content": "fix it"}], tools=schemas(act_tools_for(6, 6)))
+        self.assertEqual(out["tool_calls"][0]["name"], "rename_file")
+        self.assertIn("'read_file' is not available now", llm.chat_model.seen[1][-1].content)
 
     def test_rewritten_demo_fails_and_is_flagged(self):
         # An agent that "fixes" t02 by rewriting the demo to just print the marker must not pass.

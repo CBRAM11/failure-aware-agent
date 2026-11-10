@@ -58,7 +58,12 @@ class LangChainLLM:
 
     @staticmethod
     def _recover_tool_use_failed(e, tools):
-        """Return the JSON text from a failed call to an unknown tool, or None if we can't."""
+        """Make sense of a reply Groq rejected because it called a tool not in the request.
+
+        Returns ("answer", json_text) when the model wrapped its answer in a made-up tool (e.g. "json"),
+        ("hidden", name) when it called one of the agent's real tools that is not offered right now
+        (e.g. read_file after the read-only cap), or None if the reply can't be parsed."""
+        from .tools import ALL_TOOLS
         body = getattr(e, "body", None)
         err = body.get("error", body) if isinstance(body, dict) else {}
         gen = err.get("failed_generation") if isinstance(err, dict) else None
@@ -68,9 +73,13 @@ class LangChainLLM:
             call = json.loads(gen)
         except json.JSONDecodeError:
             return None
-        known = {t["function"]["name"] for t in tools}
-        if isinstance(call, dict) and call.get("name") not in known and isinstance(call.get("arguments"), dict):
-            return json.dumps(call["arguments"])
+        offered = {t["function"]["name"] for t in tools}
+        if not isinstance(call, dict) or call.get("name") in offered:
+            return None
+        if call.get("name") in ALL_TOOLS:
+            return ("hidden", call["name"])
+        if isinstance(call.get("arguments"), dict):
+            return ("answer", json.dumps(call["arguments"]))
         return None
 
     @staticmethod
@@ -111,11 +120,19 @@ class LangChainLLM:
                     # Groq rejects a reply that calls a tool not in the request (gpt-oss sometimes
                     # wraps its final JSON answer in a made-up tool like "json"). Recover the answer.
                     recovered = self._recover_tool_use_failed(e, tools)
-                    if recovered is not None:
+                    if recovered and recovered[0] == "answer":
                         print(f"      [llm] model called an unknown tool; using its arguments as the answer",
                               flush=True)
                         self.calls += 1
-                        return {"content": recovered, "tool_calls": []}
+                        return {"content": recovered[1], "tool_calls": []}
+                    if recovered and recovered[0] == "hidden" and attempt < 5:
+                        # A real tool that is not offered right now: say which tools are, and ask again.
+                        names = ", ".join(t["function"]["name"] for t in tools)
+                        print(f"      [llm] model called {recovered[1]}, which is not offered now -> asking again",
+                              flush=True)
+                        messages = list(messages) + [{"role": "user", "content":
+                                    f"The tool '{recovered[1]}' is not available now. Use one of: {names}."}]
+                        continue
                     if attempt < 5:
                         print("      [llm] invalid tool call -> retrying without tools", flush=True)
                         model, tools = self.chat_model, None

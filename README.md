@@ -29,15 +29,16 @@ START → verify ─pass / out of attempts→ learn → END
 
 ## The benchmark
 
-`benchmark/` contains a small **offline package universe** (10 fake packages packed as real wheels)
-and **16 task repos**. Each repo's demo fails for one known reason:
+`benchmark/` contains a small **offline package universe** (20 fake packages packed as real wheels)
+and **32 task repos**: 16 originals (t01–t16) and one variant of each (t17–t32, same family and split,
+built on a second package family and new file names). Each repo's demo fails for one known reason:
 
 | Split | Tasks | What it tests |
 |---|---|---|
-| train | t01–t05 | First time meeting: missing dependency, API removed, missing config, version conflict, old-Python-only package |
-| near | t06, t07, t09–t11 | Same kind of failure, different package/file |
-| trap | t08, t12 | **Same error message, different cause** (a local `tabula.py` shadows the package; a "missing module" is actually a local folder). Reusing the old lesson would be wrong. |
-| far | t13–t16 | Same root cause but it looks different (ImportError instead of AttributeError; import name ≠ package name; conflict fixed by *upgrading*; data must be generated instead of copied) |
+| train | t01–t05, t17–t21 | First time meeting: missing dependency, API removed, missing config, version conflict, old-Python-only package |
+| near | t06, t07, t09–t11, t22, t23, t25–t27 | Same kind of failure, different package/file |
+| trap | t08, t12, t24, t28 | **Same error message, different cause** (a local `tabula.py` / `framekit.py` shadows the package; a "missing module" is actually a local folder). Reusing the old lesson would be wrong. |
+| far | t13–t16, t29–t32 | Same root cause but it looks different (ImportError instead of AttributeError; import name ≠ package name; conflict fixed by *upgrading*; data must be generated instead of copied) |
 
 Because the failures are injected on purpose, the experiment is controlled and repeatable, and pip
 still produces its real error messages.
@@ -50,7 +51,7 @@ python -m venv .venv
 # Windows:  .venv\Scripts\activate       macOS/Linux:  source .venv/bin/activate
 pip install -r requirements.txt
 python benchmark/build_benchmark.py      # builds wheels + task repos
-python -m pytest -q                      # 13 tests, no API key needed
+python -m pytest -q                      # 21 tests, no API key needed
 ```
 
 Get a free key (Gemini: https://aistudio.google.com/apikey or Groq: https://console.groq.com/keys),
@@ -67,7 +68,7 @@ python run_experiment.py --llm gemini --modes full --tasks t01 t02 t06 t08
 
 # 3. The full experiment
 python run_experiment.py --llm gemini --modes none reflexion success_only freetext full full_nolifecycle full_nosig --seeds 3 --run main
-python analyze.py results/main            # tables + learning_curve.png + retries_by_split.png
+python analyze.py results/main            # tables with 95% bootstrap CIs, trap + lesson + cost summaries, figures
 
 # 4. A run stopped by a daily free-tier quota: continue it on another day
 python run_experiment.py --llm groq --modes full --resume --run <run name>
@@ -99,6 +100,11 @@ Success rate, retries (failed checks), tool calls, LLM calls, tokens (printed pe
 lesson made things worse). Each result also records `modified_demo` (did the agent edit, rename or
 delete the demo file? A pass with an edited demo is suspect). Report means over seeds, per split.
 
+Each seed sees its own shuffled task order (splits stay train → near/trap → far; the same seed gives the
+same order in every mode), logged in `results/<run>/order_<mode>_seed<k>.json`. `analyze.py` reports 95%
+bootstrap confidence intervals, a trap analysis (wrong lesson applied vs. blocked), lesson confidence
+changes and cost per task (`--price-in/--price-out` for $).
+
 ## Project structure
 
 ```
@@ -111,6 +117,7 @@ run_experiment.py, analyze.py
 ## Roadmap
 
 - [x] Milestone 1: agent loop, memory with lifecycle, sandbox, 16-task benchmark, baselines, analysis
+- [x] Benchmark grown to 32 tasks (one variant per task); frozen as tag `v1-frozen`
 - [ ] Milestone 2: run the real LLM, tune prompts, grow the benchmark to ~40 tasks (more variants per family)
 - [ ] Milestone 3 (stretch): a handful of real GitHub ML repos inside Docker
 - [ ] Final: results, figures, report

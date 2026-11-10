@@ -7,6 +7,8 @@ Examples
 
 Each (mode, seed) starts with EMPTY memory and keeps it across the task sequence,
 so you can watch the agent improve over time. Results: results/<run>/<mode>_seed<k>.jsonl
+Each seed sees its own shuffled task order (train -> near/trap -> far kept), logged in
+results/<run>/order_<mode>_seed<k>.json; --no-shuffle keeps the tasks.json order.
 """
 import argparse
 import json
@@ -37,14 +39,29 @@ def load_env():
                 os.environ.setdefault(k.strip(), v.strip().strip('"'))
 
 
+SPLIT_RANK = {"train": 0, "near": 1, "trap": 1, "far": 2}
+
+
+def task_order(tasks: list, seed: int, shuffle: bool = True) -> list:
+    """Order in which one (mode, seed) sees the tasks. Splits always come train -> near/trap -> far
+    (memory needs the train tasks first); inside that, each seed gets its own shuffled order, and the
+    same seed gives the same order in every mode so modes are compared on identical sequences."""
+    order = list(tasks)
+    if shuffle:
+        random.Random(seed).shuffle(order)
+    return sorted(order, key=lambda t: SPLIT_RANK[t["split"]])  # stable: keeps the shuffle inside splits
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--llm", default="gemini", choices=["gemini", "groq", "scripted"])
     ap.add_argument("--model", default=None)
     ap.add_argument("--modes", nargs="+", default=["full"], choices=MODES)
     ap.add_argument("--seeds", type=int, default=1, help="repeat each mode N times (fresh memory each)")
-    ap.add_argument("--shuffle", action="store_true",
-                    help="shuffle task order within each split (train → near/trap → far kept)")
+    ap.add_argument("--no-shuffle", dest="shuffle", action="store_false",
+                    help="keep the tasks.json order inside each split (default: each seed gets its own "
+                         "shuffled order; the same seed gives the same order in every mode)")
+    ap.add_argument("--shuffle", dest="shuffle", action="store_true", help=argparse.SUPPRESS)  # old flag
     ap.add_argument("--tasks", nargs="*", help="only these task ids")
     ap.add_argument("--max-attempts", type=int, default=5)
     ap.add_argument("--run", default=time.strftime("%Y%m%d-%H%M%S"))
@@ -72,12 +89,11 @@ def main():
 
     for mode in args.modes:
         for seed in range(args.seeds):
-            order = list(tasks)
-            if args.shuffle:
-                rng = random.Random(seed)
-                rank = {"train": 0, "near": 1, "trap": 1, "far": 2}
-                rng.shuffle(order)
-                order.sort(key=lambda t: rank[t["split"]])
+            order = task_order(tasks, seed, args.shuffle)
+            (out_dir / f"order_{mode}_seed{seed}.json").write_text(json.dumps(
+                {"mode": mode, "seed": seed, "shuffled": args.shuffle, "order": [t["id"] for t in order]}))
+            print(f"\ntask order (seed {seed}{', shuffled' if args.shuffle else ''}): "
+                  + " ".join(t["id"] for t in order))
             llm = make_llm(args.llm, args.model)
             mem_path = out_dir / f"memory_{mode}_seed{seed}.json"
             if mem_path.exists() and not (args.keep_memory or args.resume):
