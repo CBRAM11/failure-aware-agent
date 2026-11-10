@@ -5,7 +5,8 @@ CATEGORIES = ["missing_dependency", "api_removed", "dependency_conflict", "pytho
 
 ACT_SYSTEM = """You are a setup agent. Your job: make a research repo's demo command run successfully.
 You work inside a sandbox with tools. Rules:
-- Make the smallest fix that solves the actual cause. Do not rewrite the demo's logic.
+- Make the smallest fix that solves the actual cause. Do not rewrite the demo's logic, and never add,
+  remove, move or reword its print statements (the order of the printed lines does not matter).
 - Prefer fixing the repo itself (requirements.txt, config files, file names) so the fix is reproducible.
 - pip installs come from an offline index: use list_versions / search_packages to see what exists.
 - If a local file or folder has the same name as a package and shadows it (e.g. `tabula.py` next to
@@ -16,8 +17,9 @@ You work inside a sandbox with tools. Rules:
   A verifier will then create a FRESH environment, install requirements.txt and run the demo.
   Packages you install by hand are thrown away, so record any package or version fix in requirements.txt."""
 
-ACT_USER = """TASK: make `{demo_cmd}` run and print these lines:
+ACT_USER = """TASK: make `{demo_cmd}` run and print these lines (the order of the lines does not matter):
 {expected}
+Do not edit the demo's print statements: fix the setup so the existing code prints these lines.
 
 {files_block}Check #{attempt} FAILED. Output (last lines):
 ---
@@ -75,6 +77,9 @@ are not in it. The "fix" field must contain BOTH:
   2. a concrete example copied from the diff, introduced with "e.g.".
   Example: "Pin the package below the version that removed the API in requirements.txt, e.g. tabula<2."
   Example: "Rename the local file that shadows the package, e.g. tabula.py -> tabula_helpers.py."
+If one of the COMMANDS created the missing files (its line says "created/changed: ..."), the fix is to
+RUN that command (e.g. "run the data preparation script, e.g. python scripts/prepare_data.py"), not to
+write those files by hand.
 Be precise about when the lesson must NOT be used.
 Reply with ONLY a JSON object:
 {"category": "...", "root_cause": "...", "fix": "...", "applies_when": "...", "not_when": "..."}"""
@@ -86,6 +91,9 @@ Error: {message}
 
 Actions that fixed it (verified by re-running the demo):
 {actions}
+
+Commands run during that attempt, with exit codes and the repo files each one created or changed:
+{commands}
 
 Exact change to the repo files during that attempt (unified diff; "rename a -> b" = file renamed):
 {diff}"""

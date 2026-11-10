@@ -9,6 +9,8 @@ Prints
      agent (wrong lesson applied) vs. how often such lessons were blocked by the context check
   3. lesson confidence changes (helped / harmed / neutral / retired) and the final memory state
   4. cost per task (tokens, LLM calls, time, optional $)
+mod_demo = the agent changed the demo file; code_fix = the task's net change edited Python code (e.g. a
+sys.path fix). Neither is treated as cheating: the expected-output check already requires the real results.
 Saves learning_curve.png, success_by_split.png, retries_by_split.png, trap_lessons.png.
 
 Rows of tasks that crashed or were aborted by a quota (success = None) are left out of every metric
@@ -84,7 +86,7 @@ def summarize(rows):
     modes = sorted({r["mode"] for r in rows})
     print("\n1. OUTCOMES (mean [95% bootstrap CI])")
     print(f"{'mode':<18}{'split':<7}{'n':>4}  {'success':<19}{'retries':<19}{'tokens/task':>12}"
-          f"{'diag_acc':>9}{'harmful':>9}{'mod_demo':>9}")
+          f"{'diag_acc':>9}{'harmful':>9}{'mod_demo':>9}{'code_fix':>9}")
     for m in modes:
         for s in SPLITS + ["ALL"]:
             g = by.get((m, s))
@@ -94,7 +96,8 @@ def summarize(rows):
                   f"{fmt_ci([r.get('retries') for r in g]):<19}{mean([tokens(r) for r in g]):>12.0f}"
                   f"{mean([None if r.get('diagnosis_correct') is None else float(r['diagnosis_correct']) for r in g]):>9.2f}"
                   f"{mean([1.0 if r.get('harmed') else 0.0 for r in g]):>9.2f}"
-                  f"{mean([None if 'modified_demo' not in r else float(r['modified_demo']) for r in g]):>9.2f}")
+                  f"{mean([None if 'modified_demo' not in r else float(r['modified_demo']) for r in g]):>9.2f}"
+                  f"{mean([None if 'code_fix' not in r else float(r['code_fix']) for r in g]):>9.2f}")
         print()
 
 
@@ -133,7 +136,8 @@ def trap_analysis(rows, memories, families):
 # ------------------------------------------------------------------- 3. lesson lifecycle
 def lesson_summary(rows, memories):
     print("3. LESSON CONFIDENCE CHANGES (during the run) AND FINAL MEMORY")
-    print(f"{'mode':<18}{'helped':>7}{'harmed':>7}{'neutral':>8}{'retired':>8}  |"
+    print("(harmed includes the extra 'harmed' each lesson used in a failed task gets: shown as of_fail)")
+    print(f"{'mode':<18}{'helped':>7}{'harmed':>7}{'of_fail':>8}{'neutral':>8}{'retired':>8}  |"
           f"{'lessons':>8}{'active':>7}{'retired':>8}{'mean conf':>10}")
     for m in sorted({r["mode"] for r in rows}):
         c = Counter()
@@ -143,10 +147,11 @@ def lesson_summary(rows, memories):
             for line in r.get("confidence_changes") or []:
                 for k in ("helped", "harmed", "neutral"):
                     c[k] += f": {k}" in line
+                c["task_failed"] += line.startswith("task failed:")
                 c["retired"] += "(retired)" in line
         lessons = [l for (mm, _), mem in memories.items() if mm == m for l in mem.values()]
         active = [l for l in lessons if not l.get("retired")]
-        print(f"{m:<18}{c['helped']:>7}{c['harmed']:>7}{c['neutral']:>8}{c['retired']:>8}  |"
+        print(f"{m:<18}{c['helped']:>7}{c['harmed']:>7}{c['task_failed']:>8}{c['neutral']:>8}{c['retired']:>8}  |"
               f"{len(lessons):>8}{len(active):>7}{len(lessons) - len(active):>8}"
               f"{mean([l.get('confidence') for l in active]):>10.2f}")
     print()

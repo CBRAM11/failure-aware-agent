@@ -302,6 +302,103 @@ class TestFairScoringAndInstallNote(unittest.TestCase):
         self.assertTrue(any(e.startswith("[verify] FAIL #1") for e in partial["events"]))
 
 
+def make_plan_llm(plan: dict, category: str):
+    """Fake LLM: diagnoses `category`; in fix attempt N makes the tool calls plan[N] (one per turn);
+    records act prompts and learn prompts."""
+    class PlanLLM:
+        provider, model = "plan", "plan"
+        calls = tokens_in = tokens_out = 0
+
+        def __init__(self):
+            self.act_calls, self.learn_prompts = [], []
+
+        def chat(self, messages, tools=None, purpose="act"):
+            self.calls += 1
+            if purpose == "diagnose":
+                return {"content": json.dumps({"category": category}), "tool_calls": []}
+            if purpose == "learn":
+                self.learn_prompts.append(messages[-1]["content"])
+                return {"content": "{}", "tool_calls": []}
+            self.act_calls.append(messages)
+            attempt = int(messages[1]["content"].split("Check #")[1].split()[0])
+            step = sum(m["role"] == "assistant" for m in messages)
+            calls = plan.get(attempt, [])
+            if step < len(calls):
+                name, args = calls[step]
+                return {"content": "", "tool_calls": [{"id": f"{attempt}-{step}", "name": name, "args": args}]}
+            return {"content": "done", "tool_calls": []}
+    return PlanLLM()
+
+
+def run_planned(tid, plan, category, store=None, **kw):
+    from faa.agent import run_task
+    from faa.memory import LessonStore
+    from faa.sandbox import Sandbox
+    task = next(t for t in json.loads((BENCH / "tasks.json").read_text()) if t["id"] == tid)
+    tmp = Path(tempfile.mkdtemp())
+    store = store or LessonStore(tmp / "m.json", mode="full")
+    sb = Sandbox(BENCH / task["repo"], tmp / tid, BENCH / "wheelhouse")
+    llm = make_plan_llm(plan, category)
+    try:
+        return run_task(task, sb, llm, store, verbose=False, **kw), llm, store
+    finally:
+        sb.cleanup()
+
+
+@unittest.skipUnless(HAVE_LANGGRAPH, "pip install -r requirements.txt first")
+class TestV11(unittest.TestCase):
+    def test_changed_failure_is_neutral_and_failed_task_harms_used_lessons(self):
+        from faa.memory import HARM_PENALTY, LessonStore
+        from faa.signature import extract_signature
+        store = LessonStore(Path(tempfile.mkdtemp()) / "m.json", mode="full")
+        sig = extract_signature("AttributeError: module 'vecmath' has no attribute 'float_'")
+        sig.context = {"subject_is_local": False, "subject_is_installable": True}
+        lesson = store.add_structured(sig, {"fix": "Pin it, e.g. tabula<2."}, "t02")
+        start = lesson.confidence
+        # Attempt 1 pins a version that does not exist: the failure changes (AttributeError ->
+        # PackageNotFound). That is neither proof of help nor of harm -> neutral. The task then runs out
+        # of attempts, so the lesson used in it gets one "harmed".
+        plan = {1: [("write_file", {"path": "requirements.txt", "content": "vecmath==9.9.9\n"})]}
+        res, _, store = run_planned("t06", plan, "api_removed", store=store, max_attempts=2)
+        self.assertFalse(res["success"])
+        self.assertEqual(res["neutral"], [lesson.id])
+        self.assertEqual(res["helped"], [])
+        self.assertEqual(res["harmed"], [lesson.id])
+        self.assertIn("failure changed to a different one", res["confidence_changes"][0])
+        self.assertTrue(res["confidence_changes"][-1].startswith("task failed:"))
+        self.assertAlmostEqual(store.get(lesson.id).confidence, start - HARM_PENALTY)
+
+    def test_code_fix_recorded_and_demo_ok_listed_last(self):
+        fixed = ("import sys, os\nsys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))\n"
+                 "from mylib.core import run\n\nprint(run())\nprint('DEMO OK')\n")
+        res, llm, _ = run_planned("t12", {1: [("write_file", {"path": "scripts/run.py", "content": fixed})]},
+                                  "local_import")
+        self.assertTrue(res["success"])
+        self.assertTrue(res["code_fix"])
+        self.assertEqual(res["code_files"], ["scripts/run.py"])
+        self.assertTrue(res["modified_demo"])                       # reported, not treated as failure
+        self.assertIn("+sys.path.insert", res["final_diff"])
+        prompt = llm.act_calls[0][1]["content"]
+        self.assertIn("the order of the lines does not matter", prompt)
+        self.assertIn("pipeline ran\nDEMO OK", prompt)              # expected lines first, DEMO OK last
+        self.assertIn("Do not edit the demo's print statements", prompt)
+
+    def test_rename_is_not_a_code_fix(self):
+        res, _, _ = run_planned("t08", {1: [("rename_file", {"src": "tabula.py", "dst": "tabula_helpers.py"})]},
+                                "local_shadowing")
+        self.assertTrue(res["success"])
+        self.assertFalse(res["code_fix"])
+        self.assertFalse(res["modified_demo"])
+
+    def test_learn_step_sees_commands_and_files_they_created(self):
+        res, llm, _ = run_planned("t16", {1: [("run_command", {"command": "python scripts/prepare_data.py"})]},
+                                  "missing_data")
+        self.assertTrue(res["success"])
+        self.assertFalse(res["code_fix"])                           # data file, not code
+        self.assertIn("$ python scripts/prepare_data.py -> exit 0 (created/changed: data/train.csv)",
+                      llm.learn_prompts[-1])
+
+
 class TestNoToolsRecovery(unittest.TestCase):
     def test_tool_call_without_tools_is_asked_again(self):
         from faa.llm import NO_TOOLS_REMINDER, LangChainLLM

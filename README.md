@@ -24,7 +24,7 @@ START → verify ─pass / out of attempts→ learn → END
 | Planner/Executor | `faa/agent.py` (act, tools) | LLM applies a fix with sandboxed tools. |
 | Learn | `faa/agent.py` (learn) | After a verified success, each failure→fix episode becomes a lesson. |
 | Failure signatures | `faa/signature.py` | Turns logs into keys like `AttributeError: module <pkg> has no attribute <name>`, plus context facts (is the subject a local file? installable?). |
-| Experience Memory | `faa/memory.py` | Structured lessons with confidence; +0.15 when helpful, −0.25 when harmful, retired below 0.3. Also implements all baselines. |
+| Experience Memory | `faa/memory.py` | Structured lessons with confidence; +0.15 when helpful, −0.25 when harmful, retired below 0.3. Also implements all baselines. Scoring per attempt: *helped* only if the check then passed; *harmed* if the same failure remains after repo changes; *neutral* otherwise (failure changed, or no repo change). A task that ends in failure gives each lesson it used one extra *harmed*. |
 | Sandbox | `faa/sandbox.py` | Fresh repo copy + venv per task; only `python`/`pip` commands; offline pip. |
 
 ## The benchmark
@@ -51,7 +51,7 @@ python -m venv .venv
 # Windows:  .venv\Scripts\activate       macOS/Linux:  source .venv/bin/activate
 pip install -r requirements.txt
 python benchmark/build_benchmark.py      # builds wheels + task repos
-python -m pytest -q                      # 21 tests, no API key needed
+python -m pytest -q                      # 25 tests, no API key needed
 ```
 
 Get a free key (Gemini: https://aistudio.google.com/apikey or Groq: https://console.groq.com/keys),
@@ -97,8 +97,10 @@ name is retired, set `FAA_MODEL` in `.env`.
 
 Success rate, retries (failed checks), tool calls, LLM calls, tokens (printed per task), time, diagnosis accuracy
 (first diagnosis vs. ground-truth family) and **harmful-lesson rate** (tasks where a retrieved
-lesson made things worse). Each result also records `modified_demo` (did the agent edit, rename or
-delete the demo file? A pass with an edited demo is suspect). Report means over seeds, per split.
+lesson made things worse). Each result also records `code_fix` (the task's net change edited Python
+code, e.g. a `sys.path` fix; renames don't count) and `modified_demo` (did the agent edit, rename or
+delete the demo file?). Neither counts as cheating: the expected-output check already requires the
+real computed results. Report means over seeds, per split.
 
 Each seed sees its own shuffled task order (splits stay train → near/trap → far; the same seed gives the
 same order in every mode), logged in `results/<run>/order_<mode>_seed<k>.json`. `analyze.py` reports 95%

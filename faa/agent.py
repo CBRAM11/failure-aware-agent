@@ -129,6 +129,20 @@ def repo_diff(before: dict, after: dict) -> str:
     return diff if len(diff) <= MAX_DIFF_CHARS else diff[:MAX_DIFF_CHARS] + "\n...[diff truncated]\n"
 
 
+def code_files_changed(before: dict, after: dict) -> list:
+    """.py files whose content was edited, created or deleted between two snapshots. A pure rename
+    (same content under a new name, e.g. a shadowing tabula.py -> tabula_local.py) is a file move, not
+    a code edit, and is not listed."""
+    added = {p: t for p, t in after.items() if p not in before}
+    moved = set()
+    for old in (p for p in before if p not in after):
+        new = next((p for p in sorted(added) if added[p] == before[old] and p not in moved), None)
+        if new is not None:
+            moved |= {old, new}
+    return sorted(p for p in set(before) | set(after)
+                  if p.endswith(".py") and p not in moved and before.get(p) != after.get(p))
+
+
 KEEP_FULL_TOOL_RESULTS = 2
 
 
@@ -158,6 +172,22 @@ def build_agent(sb: Sandbox, llm, store: LessonStore, max_attempts: int = 5,
             print(f"    {msg}")
         return state.get("events", []) + [msg]
 
+    def score_lesson(lid: str, outcome: str, why: str) -> str:
+        """Apply one outcome (helped / harmed / neutral) to a lesson; return a log line."""
+        lesson = store.get(lid)
+        if lesson is None:
+            return f"{lid}: not found"
+        before = lesson.confidence
+        if outcome == "neutral":
+            note = f"{lid}: neutral ({why}), confidence stays {before:.2f}"
+        else:
+            store.record_outcome(lid, helped=outcome == "helped")
+            note = (f"{lid}: {outcome} ({why}) {before:.2f} -> {store.get(lid).confidence:.2f}"
+                    + (" (retired)" if store.get(lid).retired else ""))
+        if verbose:
+            print(f"    [memory] lesson {note}")
+        return note
+
     # ------------------------------------------------------------------ verify
     def verify(state: AgentState) -> dict:
         t = state["task"]
@@ -184,35 +214,34 @@ def build_agent(sb: Sandbox, llm, store: LessonStore, max_attempts: int = 5,
                     f"{want}. Fix the setup so the original demo computes these results.")
         upd: dict[str, Any] = {"last_output": out}
 
-        # Score the lessons the agent relied on during the attempt that just ended.
-        # A lesson "helped" if the check passed or the failure changed into a different one.
         new_sig = None if passed else extract_signature(out)
+        same_failure = bool(episodes) and not passed and new_sig.key == episodes[-1]["signature"]["key"]
         if episodes:
-            moved_on = passed or new_sig.key != episodes[-1]["signature"]["key"]
-            episodes[-1]["resolved"] = moved_on
-        helped, harmed = list(state.get("helped_ids", [])), list(state.get("harmed_ids", []))
-        neutral, changes = list(state.get("neutral_ids", [])), list(state.get("confidence_changes", []))
-        # Fair scoring: an attempt that changed no repo files (only hand installs or inspection) did
-        # not really try the lesson, so a failure there says nothing about it -> neutral, no change.
+            # "resolved" = this attempt got past its failure; used to pick episodes worth learning from.
+            episodes[-1]["resolved"] = not same_failure
+        # Score the lessons the agent relied on during the attempt that just ended:
+        #   check passed                         -> helped
+        #   same failure, repo files changed     -> harmed
+        #   same failure, no repo change         -> neutral (hand installs / inspection only: lesson not tried)
+        #   a different failure now              -> neutral (progress or a detour; only the end result tells)
+        # A task that ends in failure also gives every lesson it used one "harmed" (see learn).
         changed_repo = bool(episodes and episodes[-1].get("diff"))
+        buckets = {"helped": list(state.get("helped_ids", [])), "harmed": list(state.get("harmed_ids", [])),
+                   "neutral": list(state.get("neutral_ids", []))}
+        changes = list(state.get("confidence_changes", []))
         for lid in state.get("pending_lessons", []):
-            ok = bool(episodes and episodes[-1]["resolved"])
-            lesson = store.get(lid)
-            before = lesson.confidence if lesson else None
-            if not ok and not changed_repo:
-                neutral.append(lid)
-                note = f"{lid}: neutral (attempt changed no repo files), confidence stays {before:.2f}"
+            if passed:
+                outcome, why = "helped", "check passed"
+            elif same_failure and changed_repo:
+                outcome, why = "harmed", "same failure after repo changes"
+            elif same_failure:
+                outcome, why = "neutral", "attempt changed no repo files"
             else:
-                store.record_outcome(lid, helped=ok)
-                (helped if ok else harmed).append(lid)
-                after = store.get(lid).confidence
-                note = (f"{lid}: {'helped' if ok else 'harmed'} {before:.2f} -> {after:.2f}"
-                        + (" (retired)" if store.get(lid).retired else ""))
-            changes.append(f"fix attempt {state.get('attempt', 0)}: {note}")
-            if verbose:
-                print(f"    [memory] lesson {note}")
-        upd.update(helped_ids=helped, harmed_ids=harmed, neutral_ids=neutral, confidence_changes=changes,
-                   pending_lessons=[], episodes=episodes)
+                outcome, why = "neutral", "failure changed to a different one"
+            buckets[outcome].append(lid)
+            changes.append(f"fix attempt {state.get('attempt', 0)}: {score_lesson(lid, outcome, why)}")
+        upd.update(helped_ids=buckets["helped"], harmed_ids=buckets["harmed"], neutral_ids=buckets["neutral"],
+                   confidence_changes=changes, pending_lessons=[], episodes=episodes)
 
         if passed:
             upd["status"] = "success"
@@ -319,7 +348,8 @@ def build_agent(sb: Sandbox, llm, store: LessonStore, max_attempts: int = 5,
             hblock += P.NO_CHANGE_NO_ACTIONS if not prev[0]["actions"] else P.NO_CHANGE_NOT_RECORDED
         # The act step gets the file list too, so it does not spend its read-only calls on list_files.
         fblock = f"Repo files:\n{files}\n\n"
-        expected = "\n".join([t["success_marker"], *t.get("expected_output", [])])
+        # DEMO OK last: listed first, the model used to move the demo's print('DEMO OK') to match.
+        expected = "\n".join([*t.get("expected_output", []), t["success_marker"]])
         user = P.ACT_USER.format(demo_cmd=t["demo_cmd"], expected=expected, files_block=fblock,
                                  attempt=state["attempt"], error=error, diagnosis_block=dblock,
                                  lessons_block=lblock, reflections_block=rblock, history_block=hblock,
@@ -362,6 +392,7 @@ def build_agent(sb: Sandbox, llm, store: LessonStore, max_attempts: int = 5,
         msgs = list(state["act_messages"])
         episodes = [dict(e) for e in state["episodes"]]
         actions = list(episodes[-1]["actions"])
+        commands = list(episodes[-1].get("commands", []))  # "$ cmd -> exit N (created/changed: ...)"
         events, file_errors = list(state.get("events", [])), list(state.get("file_errors", []))
         steps, reads, executed = state.get("steps_this_attempt", 0), state.get("reads_this_attempt", 0), 0
         for c in last["tool_calls"]:
@@ -384,7 +415,14 @@ def build_agent(sb: Sandbox, llm, store: LessonStore, max_attempts: int = 5,
             # A command counts as a read when it changed neither the repo nor the installed packages
             # (`python -c "print(...)"`, `python demo.py`, `pip show ...`): it only inspected something.
             if cmd:
-                read_only = not (pip and pip[0] in PIP_CHANGE) and sb.snapshot() == repo_before
+                repo_after = sb.snapshot()
+                read_only = not (pip and pip[0] in PIP_CHANGE) and repo_after == repo_before
+                # For the learn step: what ran, its exit code, and which repo files it created or changed.
+                touched = sorted(p for p in set(repo_before) | set(repo_after)
+                                 if repo_before.get(p) != repo_after.get(p))
+                code = result.split("\n", 1)[0].removeprefix("exit_code=")
+                commands.append(f"$ {cmd} -> exit {code}"
+                                + (f" (created/changed: {', '.join(touched)})" if touched else ""))
             else:
                 read_only = c["name"] in READ_ONLY
             if read_only:
@@ -400,6 +438,7 @@ def build_agent(sb: Sandbox, llm, store: LessonStore, max_attempts: int = 5,
                 if verbose:
                     print(f"    [act] WRONG FILE NAME? {bad[:110]}")
         episodes[-1]["actions"] = actions
+        episodes[-1]["commands"] = commands
         return {"act_messages": msgs, "episodes": episodes, "events": events, "file_errors": file_errors,
                 "tool_calls": state.get("tool_calls", 0) + executed,
                 "steps_this_attempt": steps, "reads_this_attempt": reads,
@@ -420,8 +459,21 @@ def build_agent(sb: Sandbox, llm, store: LessonStore, max_attempts: int = 5,
         events = state.get("events", [])
         success = state["status"] == "success"
         episodes = state.get("episodes", [])
+        upd: dict[str, Any] = {}
+        if not success:
+            # The task ended in failure: every lesson used during it gets one "harmed" (once per lesson,
+            # on top of any per-attempt score), so a lesson that kept leading nowhere loses confidence.
+            used = dict.fromkeys(state.get("helped_ids", []) + state.get("harmed_ids", [])
+                                 + state.get("neutral_ids", []))
+            changes = list(state.get("confidence_changes", []))
+            harmed = list(state.get("harmed_ids", []))
+            for lid in used:
+                changes.append(f"task failed: {score_lesson(lid, 'harmed', 'task ended in failure')}")
+                harmed.append(lid)
+            upd = {"confidence_changes": changes, "harmed_ids": harmed}
         if not store.cross_task:
-            return {"events": events}
+            store.save()
+            return {"events": events, **upd}
         if mode in STRUCTURED_MODES and success:
             from .signature import Signature
             for e in episodes:
@@ -435,6 +487,7 @@ def build_agent(sb: Sandbox, llm, store: LessonStore, max_attempts: int = 5,
                                      error_type=sig.error_type, pattern=sig.pattern, subject=sig.subject,
                                      context=sig.context, message=sig.message,
                                      actions="\n".join(e["actions"]),
+                                     commands="\n".join(e.get("commands", [])) or "(no commands run)",
                                      diff=e.get("diff") or "(no file changes)")}], purpose="learn")
                 data = parse_json(resp["content"])
                 lesson = store.add_structured(sig, data, t["id"])
@@ -455,7 +508,7 @@ def build_agent(sb: Sandbox, llm, store: LessonStore, max_attempts: int = 5,
             text = f"{t['title']}\n{sb.read_file('requirements.txt')}\nWorking steps: {acts}"
             store.add_text("trajectory", text, t["id"])
         store.save()
-        return {"events": events}
+        return {"events": events, **upd}
 
     g = StateGraph(AgentState)
     for name, fn in [("verify", verify), ("diagnose", diagnose), ("act", act),
@@ -478,6 +531,7 @@ def run_task(task: dict, sb: Sandbox, llm, store: LessonStore, verbose: bool = T
     t0 = time.time()
     demo_file = task.get("demo_file") or task["demo_cmd"].split()[1]
     demo_before = sb.read_file(demo_file)
+    repo_start = sb.snapshot()
     graph = build_agent(sb, llm, store, verbose=verbose, **kw)
     # stream() instead of invoke() so the last state is still known if a node raises.
     final: dict = {}
@@ -489,9 +543,15 @@ def run_task(task: dict, sb: Sandbox, llm, store: LessonStore, verbose: bool = T
     except Exception as e:  # noqa: BLE001 - re-raised below with the partial result attached
         crash = e
     tokens_in, tokens_out = llm.tokens_in - tin0, llm.tokens_out - tout0
+    repo_end = sb.snapshot()
+    code_files = code_files_changed(repo_start, repo_end)
     result = {
-        # Did the agent edit (or rename/delete) the demo file? A pass with an edited demo is suspect.
+        # Did the agent edit (or rename/delete) the demo file? Not cheating by itself: the expected-output
+        # check still requires the real results. Recorded so the analysis can report it.
         "modified_demo": sb.read_file(demo_file) != demo_before,
+        # Did the net change of the task edit Python code (e.g. a sys.path fix), not just config/files?
+        "code_fix": bool(code_files), "code_files": code_files,
+        "final_diff": repo_diff(repo_start, repo_end),
         "tokens": tokens_in + tokens_out,
         "task": task["id"], "family": task["family"], "split": task["split"],
         "success": final.get("status") == "success",
