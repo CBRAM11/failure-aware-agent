@@ -53,7 +53,7 @@ def busy() -> LiveJob | None:
 def start(task_id: str, mode: str, provider: str = "groq", memory: str | None = None,
           model: str | None = None) -> LiveJob:
     from faa.memory import MODES
-    if task_id not in D.task_map():
+    if find_task(task_id) is None:
         raise ValueError(f"unknown task {task_id}")
     if mode not in MODES:
         raise ValueError(f"unknown mode {mode}")
@@ -65,6 +65,12 @@ def start(task_id: str, mode: str, provider: str = "groq", memory: str | None = 
     _jobs[job.id] = job
     threading.Thread(target=_run, args=(job,), daemon=True).start()
     return job
+
+
+def find_task(task_id: str) -> dict | None:
+    """A benchmark task, or a custom task built in the UI (benchmark/custom, not part of the evaluation)."""
+    from . import custom
+    return D.task_map().get(task_id) or custom.get(task_id)
 
 
 def get(job_id: str) -> LiveJob | None:
@@ -111,7 +117,7 @@ def _drive(job: LiveJob, tmp: Path):
     from faa.signature import Signature, compute_context
 
     run_experiment.load_env()
-    task = D.task_map()[job.task_id]
+    task = find_task(job.task_id)
     mem_path = tmp / "memory.json"
     src = _memory_source(job.memory)
     if src:

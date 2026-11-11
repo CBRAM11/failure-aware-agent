@@ -1,7 +1,9 @@
 import { BarChart3, Table2 } from 'lucide-react'
 import { useState } from 'react'
 import { Button } from '@/components/ui/button'
+import { Takeaway } from '@/components/help'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { MODE_SHORTNAME, modeColor } from '@/lib/modes'
 import { cn } from '@/lib/utils'
 
 // Recessive chart chrome (hairline grid, muted axes) from the validated palette tokens.
@@ -15,13 +17,15 @@ export const gridProps = { stroke: 'var(--viz-grid)', strokeDasharray: '0', vert
 /** Card with a chart and an equivalent table view (identity is never color-alone). */
 export function ChartCard({
   title,
+  takeaway,
   description,
   controls,
   table,
   children,
   className,
 }: {
-  title: string
+  title: React.ReactNode
+  takeaway?: React.ReactNode
   description?: React.ReactNode
   controls?: React.ReactNode
   table?: React.ReactNode
@@ -35,7 +39,8 @@ export function ChartCard({
         <div className="flex flex-wrap items-start gap-2">
           <div className="min-w-0 flex-1">
             <CardTitle>{title}</CardTitle>
-            {description && <CardDescription className="mt-1">{description}</CardDescription>}
+            {takeaway && <Takeaway className="mt-2">{takeaway}</Takeaway>}
+            {description && <CardDescription className="mt-1.5">{description}</CardDescription>}
           </div>
           {table && (
             <Button variant="ghost" size="sm" onClick={() => setAsTable((t) => !t)} aria-pressed={asTable}>
@@ -95,7 +100,7 @@ export function DataTable({ head, rows }: { head: React.ReactNode[]; rows: React
   )
 }
 
-export function Legend({ items, onToggle, hidden }: { items: { key: string; label: string; color: string }[]; onToggle?: (k: string) => void; hidden?: Set<string> }) {
+export function Legend({ items, onToggle, hidden }: { items: { key: string; label: React.ReactNode; color: string }[]; onToggle?: (k: string) => void; hidden?: Set<string> }) {
   return (
     <div className="flex flex-wrap gap-x-3 gap-y-1 px-2 text-xs">
       {items.map((it) => (
@@ -111,5 +116,39 @@ export function Legend({ items, onToggle, hidden }: { items: { key: string; labe
         </button>
       ))}
     </div>
+  )
+}
+
+/** Greedy word wrap to lines of at most `max` characters (at most `lines` lines). */
+function wrap(text: string, max: number, lines = 2): string[] {
+  const out: string[] = []
+  for (const w of text.split(' ')) {
+    const last = out[out.length - 1]
+    if (last != null && (last + ' ' + w).length <= max) out[out.length - 1] = last + ' ' + w
+    else out.push(w)
+  }
+  return out.length > lines ? [...out.slice(0, lines - 1), out.slice(lines - 1).join(' ')] : out
+}
+
+/** Axis tick for a mode: short friendly name, code name underneath; our agent and diagnosis-only in bold. */
+export function ModeTick({ x, y, payload, anchor = 'middle', vertical }: { x?: number; y?: number; payload?: { value: string }; anchor?: 'middle' | 'end'; vertical?: boolean }) {
+  const m = payload?.value ?? ''
+  const strong = m === 'full' || m === 'diag_only'
+  const name = MODE_SHORTNAME[m] ?? m
+  // Horizontal axis: wrap to two short lines, the code name always on the third line (aligned).
+  const lines = vertical ? [name] : wrap(name, 11)
+  return (
+    <g transform={`translate(${x},${y})`}>
+      <text textAnchor={anchor} fill={strong ? modeColor(m) : 'var(--viz-ink-2)'} fontSize={10.5} fontWeight={strong ? 600 : 400} dy={vertical ? -1 : 11}>
+        {lines.map((l, i) => (
+          <tspan key={i} x={0} dy={i ? 12 : 0}>
+            {l}
+          </tspan>
+        ))}
+      </text>
+      <text textAnchor={anchor} fill="var(--viz-muted)" fontSize={9} fontFamily="ui-monospace, monospace" dy={vertical ? 11 : 37}>
+        {m}
+      </text>
+    </g>
   )
 }

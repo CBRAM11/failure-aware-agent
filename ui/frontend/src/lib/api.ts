@@ -8,10 +8,21 @@ export interface Task {
   id: string
   title: string
   family: string
-  split: Split
+  split: Split | 'custom'
   repo: string
   demo_cmd: string
   expected_output?: string[]
+  /** Only on tasks built in the UI (benchmark/custom): never part of the evaluation. */
+  custom?: {
+    package: string
+    failure_label: string
+    plain: string
+    reference_fix: Record<string, string>
+    broken_output: string
+    files: string[]
+    seconds: number
+    created: string
+  }
 }
 
 export interface CI {

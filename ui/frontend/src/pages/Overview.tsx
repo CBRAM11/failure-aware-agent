@@ -1,23 +1,28 @@
-import { motion } from 'framer-motion'
-import { ArrowRight, FileCode2 } from 'lucide-react'
+import { AnimatePresence, motion } from 'framer-motion'
+import { ArrowRight, ChevronDown, FileCode2, Play } from 'lucide-react'
 import { useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import { Link } from 'react-router-dom'
 import { AgentGraph } from '@/components/AgentGraph'
-import { ModeDot } from '@/components/Field'
+import { ModeName, Takeaway, Term } from '@/components/help'
 import { ErrorNote, Loading, PageHeader } from '@/components/Layout'
+import { PairedChart } from '@/components/resultCharts'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { useApi, type NodeId, type Overview as OverviewData } from '@/lib/api'
 import { NODE_DOCS } from '@/lib/graph'
-import { MODE_SHORT, fmt, fmtK, signed } from '@/lib/modes'
+import { MODE_KIND, fmt, fmtK, pct, phrase, pts } from '@/lib/modes'
+import { cn } from '@/lib/utils'
 
-function Stat({ label, value, sub, delay = 0 }: { label: string; value: React.ReactNode; sub?: React.ReactNode; delay?: number }) {
+function Stat({ label, value, sub, delay = 0, accent }: { label: React.ReactNode; value: React.ReactNode; sub?: React.ReactNode; delay?: number; accent?: string }) {
   return (
     <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay }}>
       <Card className="h-full gap-1 py-4">
         <CardContent className="px-4">
-          <div className="text-xs text-muted-foreground">{label}</div>
+          <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            {accent && <span className="size-2 shrink-0 rounded-full" style={{ background: accent }} aria-hidden />}
+            <span>{label}</span>
+          </div>
           <div className="mt-1 text-2xl font-semibold tracking-tight">{value}</div>
           {sub && <div className="mt-0.5 text-xs text-muted-foreground">{sub}</div>}
         </CardContent>
@@ -26,9 +31,35 @@ function Stat({ label, value, sub, delay = 0 }: { label: string; value: React.Re
   )
 }
 
+/** A SUMMARY.md finding: the bold headline is always visible, the details fold out. */
+function Finding({ md, i, open, onToggle }: { md: string; i: number; open: boolean; onToggle: () => void }) {
+  const m = md.match(/^\*\*(.+?)\*\*\s*([\s\S]*)$/)
+  const head = m ? m[1] : md.split('\n')[0]
+  const rest = m ? m[2] : md.split('\n').slice(1).join('\n')
+  return (
+    <li className="rounded-lg border">
+      <button type="button" onClick={onToggle} aria-expanded={open} className="flex w-full items-start gap-3 px-3 py-2.5 text-left hover:bg-accent/50">
+        <span className="grid size-6 shrink-0 place-items-center rounded-full bg-muted text-xs font-semibold">{i + 1}</span>
+        <span className="min-w-0 flex-1 text-sm font-semibold leading-snug">{head}</span>
+        <ChevronDown className={cn('mt-0.5 size-4 shrink-0 text-muted-foreground transition-transform', open && 'rotate-180')} aria-hidden />
+      </button>
+      <AnimatePresence initial={false}>
+        {open && rest.trim() && (
+          <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }} className="overflow-hidden">
+            <div className="prose-sm min-w-0 px-3 pb-3 pl-12 text-sm leading-relaxed [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:text-xs [&_li]:mt-1 [&_strong]:font-semibold [&_ul]:list-disc [&_ul]:pl-4">
+              <ReactMarkdown>{rest}</ReactMarkdown>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </li>
+  )
+}
+
 export default function Overview() {
   const { data, error } = useApi<OverviewData>('/overview')
   const [node, setNode] = useState<NodeId>('diagnose')
+  const [openFinding, setOpenFinding] = useState<number | null>(null)
   if (error) return <ErrorNote error={error} />
   if (!data) return <Loading label="Computing results (bootstrap CIs)…" />
   const by = Object.fromEntries(data.modes.map((m) => [m.mode, m]))
@@ -36,47 +67,67 @@ export default function Overview() {
   const none = by.none
   const diag = by.diag_only
   const pNone = data.paired_full?.none
+  const pDiag = data.paired_full?.diag_only
   const doc = NODE_DOCS[node]
+  const paired = Object.values(data.paired_full ?? {}).map((p) => ({ mode: p.mode, ci: p.success }))
+  const sorted = [...data.modes].sort((a, b) => (b.success?.mean ?? 0) - (a.success?.mean ?? 0))
+  const better = paired.filter((p) => (p.ci.lo ?? 0) > 0)
   return (
     <div>
       <PageHeader
         title="Failure-Aware Self-Learning Agent"
-        description="A LangGraph agent that fixes broken Python project setups, learns structured lessons from its failures, and checks each lesson's context before reusing it. Everything on this page is read from results/main."
+        description={
+          <>
+            <span className="font-medium text-foreground">
+              Working out the cause of an error before retrying is what drives the gain: it lifts the share of broken projects fixed from {pct(none?.success?.mean)} to{' '}
+              {pct(diag?.success?.mean ?? full?.success?.mean)}.
+            </span>{' '}
+            Memory and its <Term k="context">safety check</Term> are analysed as <Term k="ablation">versions with one part removed</Term>: on these tasks they add no further gain
+            once the agent diagnoses first. The agent is an AI program that repairs broken Python project setups and writes down lessons as it goes.
+          </>
+        }
+        help={[
+          'This page is the summary of the whole project: what the agent is, and what the experiment found.',
+          'The four boxes at the top are the headline numbers. The diagram shows the agent’s steps; click a box in it to read what that step does.',
+          'The table lists every version of the agent that was tested, and the chart under it shows how much better our agent is on the same tasks.',
+          'Key findings are the conclusions; click one to read the evidence.',
+        ]}
       >
-        <div className="flex gap-2">
-          <Button asChild variant="outline">
-            <Link to="/results">All results</Link>
-          </Button>
-          <Button asChild>
-            <Link to="/run?task=t24&mode=full&seed=0">
-              Watch a trap replay <ArrowRight />
-            </Link>
-          </Button>
-        </div>
+        <Button asChild variant="outline">
+          <Link to="/results">All results</Link>
+        </Button>
+        <Button asChild>
+          <Link to="/run?story=1">
+            <Play /> Guided story
+          </Link>
+        </Button>
       </PageHeader>
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Stat
-          label="Success, full method"
-          value={fmt(full?.success?.mean)}
-          sub={full?.success ? `95% CI ${fmt(full.success.lo)}–${fmt(full.success.hi)} · ${fmt(full.retries?.mean)} retries` : undefined}
+          label={<><Term k="success">Tasks fixed</Term>, our agent</>}
+          accent="var(--mode-full)"
+          value={pct(full?.success?.mean)}
+          sub={full?.success ? <><Term k="ci">likely range</Term> {pct(full.success.lo)}–{pct(full.success.hi)} · {fmt(full.retries?.mean)} <Term k="retries">failed attempts</Term>/task</> : undefined}
         />
         <Stat
-          label="Success, plain retry (none)"
-          value={fmt(none?.success?.mean)}
-          sub={pNone ? `paired Δ ${signed(pNone.success.mean)} [${signed(pNone.success.lo, 2)}, ${signed(pNone.success.hi, 2)}]` : undefined}
+          label="Tasks fixed, just retrying"
+          accent="var(--mode-g5)"
+          value={pct(none?.success?.mean)}
+          sub={pNone ? <>our agent {pts(pNone.success.mean)} <Term k="paired">on the same tasks</Term> ({pts(pNone.success.lo)} to {pts(pNone.success.hi)})</> : undefined}
           delay={0.05}
         />
         <Stat
-          label="Success, diagnosis only"
-          value={fmt(diag?.success?.mean)}
-          sub={diag?.tokens ? `${fmtK(diag.tokens.mean)} tokens/task vs ${fmtK(full?.tokens?.mean)}` : 'not in this run'}
+          label="Tasks fixed, diagnosis only (no memory)"
+          accent="var(--mode-diag)"
+          value={pct(diag?.success?.mean)}
+          sub={pDiag ? <>our agent {pts(pDiag.success.mean)} on the same tasks; {fmtK(diag?.tokens?.mean)} vs {fmtK(full?.tokens?.mean)} <Term k="tokens">tokens</Term>/task</> : 'not in this run'}
           delay={0.1}
         />
         <Stat
-          label="Experiment"
-          value={`${data.n_results} runs`}
-          sub={`${data.n_tasks} tasks · ${data.n_modes} modes · ${fmtK(data.total_tokens)} tokens · ≈$${data.total_usd.toFixed(2)}`}
+          label="The experiment"
+          value={`${data.n_results} task runs`}
+          sub={`${data.n_tasks} tasks × ${data.n_modes} versions × 3 runs · ${fmtK(data.total_tokens)} tokens · ≈$${data.total_usd.toFixed(2)}`}
           delay={0.15}
         />
       </div>
@@ -84,8 +135,9 @@ export default function Overview() {
       <div className="mt-6 grid gap-4 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
         <Card className="gap-2">
           <CardHeader>
-            <CardTitle>Architecture</CardTitle>
-            <CardDescription>The LangGraph state machine. Click a node to see what it does.</CardDescription>
+            <CardTitle>How the agent works</CardTitle>
+            <Takeaway className="mt-1">It checks the project, works out the cause, tries a fix, checks again, and saves a lesson when it succeeds.</Takeaway>
+            <CardDescription>Click a box to see what that step does. Dashed lines are the memory.</CardDescription>
           </CardHeader>
           <CardContent className="px-2 sm:px-4">
             <AgentGraph selected={node} onSelect={setNode} active={node} className="h-[340px] sm:h-[400px]" />
@@ -95,78 +147,110 @@ export default function Overview() {
           <Card className="h-full">
             <CardHeader>
               <CardTitle className="text-lg">{doc.title}</CardTitle>
+              <Takeaway className="mt-1">{doc.plain}</Takeaway>
               <CardDescription>{doc.short}</CardDescription>
             </CardHeader>
             <CardContent className="space-y-2.5 text-sm leading-relaxed">
-              {doc.body.map((p, i) => (
-                <p key={i}>{p}</p>
-              ))}
-              <p className="flex items-center gap-1.5 pt-1 font-mono text-xs text-muted-foreground">
-                <FileCode2 className="size-3.5" aria-hidden />
-                {doc.file}
-              </p>
+              <details className="group">
+                <summary className="cursor-pointer text-xs text-muted-foreground">Technical details</summary>
+                <div className="mt-2 space-y-2">
+                  {doc.body.map((p, i) => (
+                    <p key={i}>{p}</p>
+                  ))}
+                  <p className="flex items-center gap-1.5 pt-1 font-mono text-xs text-muted-foreground">
+                    <FileCode2 className="size-3.5" aria-hidden />
+                    {doc.file}
+                  </p>
+                </div>
+              </details>
             </CardContent>
           </Card>
         </motion.div>
       </div>
 
-      <div className="mt-6 grid gap-4 lg:grid-cols-2">
-        <Card>
-          <CardHeader>
-            <CardTitle>Modes</CardTitle>
-            <CardDescription>Success and retries over all tasks and seeds (mean, 95% bootstrap CI).</CardDescription>
-          </CardHeader>
-          <CardContent className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="border-b text-left text-xs text-muted-foreground">
-                  <th className="py-2 pr-2 font-medium">Mode</th>
-                  <th className="py-2 pr-2 text-right font-medium">Success</th>
-                  <th className="py-2 pr-2 text-right font-medium">Retries</th>
-                  <th className="py-2 text-right font-medium">Tokens/task</th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.modes.map((m) => (
-                  <tr key={m.mode} className="border-b last:border-0">
-                    <td className="py-2 pr-2">
-                      <div className="flex items-center gap-2">
-                        <ModeDot mode={m.mode} />
-                        <span className="font-medium">{m.mode}</span>
-                      </div>
-                      <div className="pl-[18px] text-xs text-muted-foreground">{MODE_SHORT[m.mode] ?? m.info}</div>
-                    </td>
-                    <td className="py-2 pr-2 text-right tabular">
-                      {fmt(m.success?.mean)} <span className="text-xs text-muted-foreground">[{fmt(m.success?.lo)}, {fmt(m.success?.hi)}]</span>
-                    </td>
-                    <td className="py-2 pr-2 text-right tabular">{fmt(m.retries?.mean)}</td>
-                    <td className="py-2 text-right tabular">{fmtK(m.tokens?.mean)}</td>
+      <div className="mt-6 grid items-start gap-4 lg:grid-cols-2">
+        <div className="space-y-4">
+          <Card>
+            <CardHeader>
+              <CardTitle>The versions that were tested</CardTitle>
+              <Takeaway className="mt-1">
+                Our agent and diagnosis-only lead at {pct(full?.success?.mean)} and {pct(diag?.success?.mean)}; the simpler methods fix {pct(sorted[sorted.length - 1]?.success?.mean)}–{pct(sorted[sorted.length - 2]?.success?.mean)}.
+              </Takeaway>
+              <CardDescription>
+                All tasks and runs. <Term k="success">Tasks fixed</Term> with its <Term k="ci">likely range</Term>.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="border-b text-left text-xs text-muted-foreground">
+                    <th className="py-2 pr-2 font-medium">Version</th>
+                    <th className="py-2 pr-2 text-right font-medium">Tasks fixed</th>
+                    <th className="py-2 pr-2 text-right font-medium">
+                      <Term k="retries">Fix attempts</Term>
+                    </th>
+                    <th className="py-2 text-right font-medium">
+                      <Term k="tokens">Tokens</Term>/task
+                    </th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </CardContent>
-        </Card>
+                </thead>
+                <tbody>
+                  {data.modes.map((m) => (
+                    <tr key={m.mode} className="border-b last:border-0">
+                      <td className="py-2 pr-2">
+                        <ModeName mode={m.mode} />
+                        <div className="pl-[18px] text-[11px] text-muted-foreground">
+                          {MODE_KIND[m.mode] === 'ours' ? 'our method' : MODE_KIND[m.mode] === 'removed' ? 'one part removed' : 'simpler method'}
+                        </div>
+                      </td>
+                      <td className="py-2 pr-2 text-right tabular">
+                        {pct(m.success?.mean)}{' '}
+                        <span className="text-xs text-muted-foreground">
+                          ({pct(m.success?.lo)}–{pct(m.success?.hi)})
+                        </span>
+                      </td>
+                      <td className="py-2 pr-2 text-right tabular">{fmt(m.retries?.mean)}</td>
+                      <td className="py-2 text-right tabular">{fmtK(m.tokens?.mean)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </CardContent>
+          </Card>
+          <Card className="gap-3">
+            <CardHeader>
+              <CardTitle>
+                Our agent vs. each version, <Term k="paired">on the same tasks</Term>
+              </CardTitle>
+              <Takeaway className="mt-1">
+                On the same tasks our agent fixes clearly more than {better.length ? better.map((b) => phrase(b.mode)).join(', ') : 'no other version'}; against the versions with one part removed the difference could be luck.
+              </Takeaway>
+              <CardDescription>Difference in tasks fixed (percentage points) with its likely range. Right of the dashed line = our agent fixes more.</CardDescription>
+            </CardHeader>
+            <CardContent className="px-2 sm:px-6">
+              <PairedChart rows={paired} refMode="full" metric="success" height={260} />
+            </CardContent>
+          </Card>
+        </div>
         <Card>
           <CardHeader>
             <CardTitle>Key findings</CardTitle>
-            <CardDescription>From results/main/SUMMARY.md</CardDescription>
+            <Takeaway className="mt-1">Diagnosing first is what matters here; adding memory on top of it nets to zero.</Takeaway>
+            <CardDescription>From results/main/SUMMARY.md. Click a finding to read the evidence.</CardDescription>
           </CardHeader>
           <CardContent>
             {data.findings.length ? (
-              <ol className="space-y-4">
+              <ol className="space-y-2">
                 {data.findings.map((f, i) => (
-                  <li key={i} className="flex gap-3">
-                    <span className="grid size-6 shrink-0 place-items-center rounded-full bg-muted text-xs font-semibold">{i + 1}</span>
-                    <div className="prose-sm min-w-0 text-sm leading-relaxed [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:text-xs [&_li]:mt-1 [&_strong]:font-semibold [&_ul]:mt-1 [&_ul]:list-disc [&_ul]:pl-4">
-                      <ReactMarkdown>{f}</ReactMarkdown>
-                    </div>
-                  </li>
+                  <Finding key={i} md={f} i={i} open={openFinding === i} onToggle={() => setOpenFinding((o) => (o === i ? null : i))} />
                 ))}
               </ol>
             ) : (
               <p className="text-sm text-muted-foreground">No SUMMARY.md findings in this run.</p>
             )}
+            <Link to="/glossary" className="mt-4 inline-flex items-center gap-1 text-xs underline underline-offset-2">
+              New to the terms? Open the glossary <ArrowRight className="size-3" />
+            </Link>
           </CardContent>
         </Card>
       </div>

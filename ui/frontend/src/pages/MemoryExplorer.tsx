@@ -5,16 +5,24 @@ import { useSearchParams } from 'react-router-dom'
 import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { ChartCard, VizTooltip, axisProps, gridProps } from '@/components/charts'
 import { Field, ModePicker, Picker } from '@/components/Field'
+import { Takeaway, Term } from '@/components/help'
 import { ErrorNote, Loading, PageHeader } from '@/components/Layout'
 import { ConfidenceBar } from '@/components/LessonCard'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { useApi, type Lesson, type MemoryView, type ModeInfo } from '@/lib/api'
 import { NO_MEMORY_MODES } from '@/lib/graph'
-import { FAMILY_LABEL, fmt } from '@/lib/modes'
+import { FAMILY_LABEL, SPLIT_INFO, familyColor, fmt, phrase, runLabel } from '@/lib/modes'
 import { cn } from '@/lib/utils'
 
-const show = (v: unknown) => (typeof v === 'boolean' ? (v ? 'true' : 'false') : String(v))
+const show = (v: unknown) => (typeof v === 'boolean' ? (v ? 'yes' : 'no') : String(v))
+
+const EVENT_TEXT: Record<string, string> = { created: 'saved', helped: 'helped', harmed: 'made it worse', neutral: 'no effect' }
+const FACT_PLAIN: Record<string, string> = {
+  subject_is_local: 'Local file with the package’s name?',
+  subject_is_installable: 'Installable package?',
+  example_file_exists: 'Example file to copy?',
+}
 
 function LessonTile({ l, active, onHover, onSelect, retireBelow }: { l: Lesson; active: boolean; onHover: (id: string | null) => void; onSelect: (id: string) => void; retireBelow: number }) {
   return (
@@ -28,13 +36,17 @@ function LessonTile({ l, active, onHover, onSelect, retireBelow }: { l: Lesson; 
       onFocus={() => onHover(l.id)}
       onBlur={() => onHover(null)}
       onClick={() => onSelect(l.id)}
-      className={cn('rounded-xl border bg-card p-3 text-left text-sm transition-shadow hover:shadow-md', active && 'ring-2 ring-[var(--series-1)]', l.retired && 'opacity-60')}
+      className={cn('rounded-xl border border-l-4 bg-card p-3 text-left text-sm transition-shadow hover:shadow-md', active && 'ring-2 ring-[var(--node-glow)]', l.retired && 'opacity-60')}
+      style={{ borderLeftColor: familyColor(l.family ?? '') }}
     >
       <div className="flex flex-wrap items-center gap-1.5">
         <code className="text-xs font-semibold">{l.id}</code>
-        <Badge variant="secondary">{FAMILY_LABEL[l.family ?? ''] ?? l.family}</Badge>
+        <Badge variant="secondary" className="gap-1.5">
+          <span className="size-2 rounded-full" style={{ background: familyColor(l.family ?? '') }} aria-hidden />
+          {FAMILY_LABEL[l.family ?? ''] ?? l.family}
+        </Badge>
         {l.retired && <Badge variant="destructive">retired</Badge>}
-        <span className="ml-auto text-xs tabular text-muted-foreground">conf {fmt(l.confidence)}</span>
+        <span className="ml-auto text-xs tabular text-muted-foreground">trust {fmt(l.confidence)}</span>
       </div>
       {l.error_type && (
         <p className="mt-1.5 font-mono text-[11px] text-muted-foreground">
@@ -46,10 +58,10 @@ function LessonTile({ l, active, onHover, onSelect, retireBelow }: { l: Lesson; 
         <ConfidenceBar value={l.confidence} retireBelow={retireBelow} />
       </div>
       <div className="mt-2 flex flex-wrap gap-x-3 text-[11px] text-muted-foreground">
-        <span>from {l.source_task}</span>
+        <span>learned on {l.source_task}</span>
         <span className="tabular">used {l.uses}×</span>
         <span className="tabular text-[var(--status-good-text)]">helped {l.helped}</span>
-        <span className="tabular text-[var(--status-critical)]">harmed {l.harmed}</span>
+        <span className="tabular text-[var(--status-critical)]">made it worse {l.harmed}</span>
       </div>
     </motion.button>
   )
@@ -99,21 +111,48 @@ export default function MemoryExplorer() {
       return n
     })
   const blocking = (data?.blocking ?? []).filter((b) => !families.size || families.has(b.lesson_family) || families.has(b.task_family))
+  const familyOf = Object.fromEntries((data?.lessons ?? []).map((l) => [l.id, l.family ?? '']))
+  const name = phrase(mode)
+  const gained = lessons.filter((l) => (l.confidence ?? 0) > (data?.initial_confidence ?? 0.6)).length
+  const retired = lessons.filter((l) => l.retired).length
+  const confTakeaway = data
+    ? lessons.length
+      ? `In ${runLabel(seed)}, ${name} saved ${lessons.length} lesson${lessons.length === 1 ? '' : 's'}${families.size ? ' of the chosen types' : ''}: ${gained} gained trust${retired ? `, ${retired} ${retired === 1 ? 'was' : 'were'} retired` : ', none was retired'}.`
+      : 'No lessons of the chosen types.'
+    : null
+  const fixedAfterBlock = blocking.filter((b) => b.success).length
+  const blockTakeaway = blocking.length
+    ? `The safety check blocked a lesson ${blocking.length} time${blocking.length === 1 ? '' : 's'}; ${fixedAfterBlock} of those tasks were still fixed.`
+    : 'Nothing was blocked in this run.'
 
   return (
     <div>
-      <PageHeader title="Memory Explorer" description="Every lesson a mode stored in one seed, how its confidence moved across the task order, and every time the context check blocked a lesson." />
+      <PageHeader
+        title="Memory Explorer"
+        description={
+          <>
+            Every <Term k="lesson">lesson</Term> one version saved during one run, how much it was trusted over time, and every time the <Term k="context">safety check</Term> blocked a
+            lesson.
+          </>
+        }
+        help={[
+          'The agent writes a lesson after each fixed task. This page shows all lessons one version saved during one run (choose them at the top).',
+          'The chart shows each lesson’s trust score over the task list: up when it helped, down when it made things worse; below the red line it is retired.',
+          'Colors are failure types and match the filter chips; hover a lesson card to highlight its line.',
+          'The table at the bottom lists every time a lesson was blocked because the project was different, and which fact differed.',
+        ]}
+      />
       <Card className="mb-4 gap-3 py-4">
         <CardContent className="flex flex-wrap items-end gap-3 px-4">
-          <Field label="Mode" className="w-48">
+          <Field label={<Term k="mode">Version</Term>} className="w-72 max-w-full">
             <ModePicker value={mode} onChange={(m) => set('mode', m)} modes={memModes.length ? memModes : [mode]} />
           </Field>
-          <Field label="Seed" className="w-28">
-            <Picker value={seed} onChange={(s) => set('seed', s)} options={seeds.map((s) => ({ value: s, label: `seed ${s}` }))} ariaLabel="Seed" />
+          <Field label={<Term k="seed">Run</Term>} className="w-28">
+            <Picker value={seed} onChange={(s) => set('seed', s)} options={seeds.map((s) => ({ value: s, label: runLabel(s) }))} ariaLabel="Run" />
           </Field>
           <div className="flex min-w-0 flex-1 flex-col gap-1">
             <span className="flex items-center gap-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-              <Filter className="size-3" aria-hidden /> Failure family
+              <Filter className="size-3" aria-hidden /> <Term k="family">Failure type</Term>
             </span>
             <div className="flex flex-wrap gap-1">
               {(data?.families ?? []).map((f) => (
@@ -122,8 +161,10 @@ export default function MemoryExplorer() {
                   type="button"
                   onClick={() => toggleFamily(f)}
                   aria-pressed={families.has(f)}
-                  className={cn('rounded-full border px-2.5 py-0.5 text-xs transition-colors', families.has(f) ? 'border-foreground bg-foreground text-background' : 'text-muted-foreground hover:bg-accent')}
+                  className={cn('flex items-center gap-1.5 rounded-full border-2 px-2.5 py-0.5 text-xs transition-colors', families.has(f) ? 'bg-accent font-medium text-foreground' : 'border-transparent bg-muted/50 text-muted-foreground hover:bg-accent')}
+                  style={families.has(f) ? { borderColor: familyColor(f) } : undefined}
                 >
+                  <span className="size-2.5 rounded-full" style={{ background: familyColor(f) }} aria-hidden />
                   {FAMILY_LABEL[f] ?? f}
                 </button>
               ))}
@@ -143,11 +184,12 @@ export default function MemoryExplorer() {
       ) : (
         <div className="space-y-4">
           <ChartCard
-            title="Confidence across the task order"
+            title={<><Term k="confidence">Trust score</Term> of each lesson across the task list</>}
+            takeaway={confTakeaway}
             description={
               <>
-                Each line is one lesson (hover a card to highlight it). It starts at {data.initial_confidence} when stored; helped +0.15, harmed −0.25; below{' '}
-                {data.retire_below} it retires. {mode === 'full_nolifecycle' && 'In this ablation confidence never changes.'}
+                Each line is one lesson, colored by failure type (hover a card to highlight it). It starts at {data.initial_confidence} when saved; +0.15 when it helped, −0.25 when it made
+                things worse; below {data.retire_below} it is retired. {mode === 'full_nolifecycle' && 'In this version trust never changes.'}
               </>
             }
           >
@@ -157,7 +199,7 @@ export default function MemoryExplorer() {
                   <CartesianGrid {...gridProps} />
                   <XAxis dataKey="pos" {...axisProps} tickFormatter={(p) => data.order[p - 1] ?? ''} interval="preserveStartEnd" minTickGap={14} />
                   <YAxis domain={[0, 1]} ticks={[0, 0.3, 0.6, 0.9]} {...axisProps} width={40} />
-                  <ReferenceLine y={data.retire_below} stroke="var(--status-critical)" strokeDasharray="4 3" label={{ value: 'retire', fill: 'var(--viz-muted)', fontSize: 10, position: 'insideBottomRight' }} />
+                  <ReferenceLine y={data.retire_below} stroke="var(--status-critical)" strokeDasharray="4 3" label={{ value: 'retired below this', fill: 'var(--viz-muted)', fontSize: 10, position: 'insideBottomRight' }} />
                   <Tooltip
                     cursor={{ stroke: 'var(--viz-axis)' }}
                     content={({ active, label }) => {
@@ -166,7 +208,7 @@ export default function MemoryExplorer() {
                       return (
                         <VizTooltip
                           title={`#${label} · ${data.order[(label as number) - 1]}`}
-                          rows={evs.length ? evs.map((e) => ({ label: `${e.lesson} ${e.event}`, value: fmt(e.confidence), color: e.event === 'harmed' ? 'var(--status-critical)' : e.event === 'helped' ? 'var(--status-good)' : 'var(--viz-muted)' })) : [{ label: 'no lesson changes', value: '' }]}
+                          rows={evs.length ? evs.map((e) => ({ label: `${e.lesson} ${EVENT_TEXT[e.event] ?? e.event}`, value: fmt(e.confidence), color: familyColor(familyOf[e.lesson] ?? '') })) : [{ label: 'no lesson changed', value: '' }]}
                         />
                       )
                     }}
@@ -180,9 +222,9 @@ export default function MemoryExplorer() {
                       dot={false}
                       activeDot={false}
                       isAnimationActive={false}
-                      stroke={focus === l.id ? 'var(--series-1)' : 'var(--viz-muted)'}
-                      strokeOpacity={focus && focus !== l.id ? 0.25 : focus === l.id ? 1 : 0.6}
-                      strokeWidth={focus === l.id ? 2.5 : 1.5}
+                      stroke={familyColor(l.family ?? '')}
+                      strokeOpacity={focus && focus !== l.id ? 0.2 : focus === l.id ? 1 : 0.85}
+                      strokeWidth={focus === l.id ? 3 : 1.75}
                     />
                   ))}
                 </LineChart>
@@ -193,7 +235,7 @@ export default function MemoryExplorer() {
           <div>
             <h2 className="mb-2 text-sm font-semibold">
               {lessons.length} lesson{lessons.length === 1 ? '' : 's'}
-              <span className="ml-2 font-normal text-muted-foreground">final state after {data.order.length} tasks</span>
+              <span className="ml-2 font-normal text-muted-foreground">as they were after all {data.order.length} tasks</span>
             </h2>
             {lessons.length ? (
               <motion.div layout className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
@@ -211,8 +253,9 @@ export default function MemoryExplorer() {
           <Card>
             <CardHeader>
               <CardTitle className="flex items-center gap-2">
-                <Ban className="size-4 text-[var(--status-critical)]" aria-hidden /> Blocking events ({blocking.length})
+                <Ban className="size-4 text-[var(--status-critical)]" aria-hidden /> <Term k="blocked">Blocked lessons</Term> ({blocking.length})
               </CardTitle>
+              <Takeaway className="mt-1">{blockTakeaway}</Takeaway>
             </CardHeader>
             <CardContent className="overflow-x-auto">
               {blocking.length ? (
@@ -222,7 +265,7 @@ export default function MemoryExplorer() {
                       <th className="py-2 pr-3 font-medium">#</th>
                       <th className="py-2 pr-3 font-medium">Task</th>
                       <th className="py-2 pr-3 font-medium">Blocked lesson</th>
-                      <th className="py-2 pr-3 font-medium">Fact that differed</th>
+                      <th className="py-2 pr-3 font-medium">What was different in this project</th>
                       <th className="py-2 font-medium">Task result</th>
                     </tr>
                   </thead>
@@ -231,31 +274,32 @@ export default function MemoryExplorer() {
                       <tr key={i} className="border-b align-top last:border-0">
                         <td className="py-2 pr-3 tabular text-muted-foreground">{b.order}</td>
                         <td className="py-2 pr-3">
-                          <code className="font-semibold">{b.task}</code> <span className="text-xs text-muted-foreground">{b.split}</span>
+                          <code className="font-semibold">{b.task}</code> <span className="text-xs text-muted-foreground">{SPLIT_INFO[b.split]?.label ?? b.split}</span>
                           <div className="text-xs text-muted-foreground">{FAMILY_LABEL[b.task_family] ?? b.task_family}</div>
                         </td>
                         <td className="max-w-[340px] py-2 pr-3">
-                          <code>{b.lesson}</code> <span className="text-xs text-muted-foreground">from {b.source_task} · {FAMILY_LABEL[b.lesson_family] ?? b.lesson_family}</span>
+                          <code>{b.lesson}</code> <span className="text-xs text-muted-foreground">learned on {b.source_task} · {FAMILY_LABEL[b.lesson_family] ?? b.lesson_family}</span>
                           <div className="line-clamp-2 text-xs">{b.lesson_fix}</div>
                         </td>
                         <td className="py-2 pr-3 text-xs">
                           {b.conflicts.length
                             ? b.conflicts.map((c) => (
                                 <div key={c.fact}>
-                                  <code>{c.fact}</code>: lesson {show(c.lesson)} ≠ repo <span className="font-semibold">{show(c.task)}</span>
+                                  {FACT_PLAIN[c.fact] ?? c.fact} lesson: {show(c.lesson)}, this project: <span className="font-semibold">{show(c.task)}</span>
+                                  <div className="font-mono text-[10px] text-muted-foreground">{c.fact}</div>
                                 </div>
                               ))
                             : <span className="text-muted-foreground">blocked on a later attempt, after the failure or the repo had changed</span>}
                         </td>
                         <td className="py-2 text-xs">
-                          <span className={b.success ? 'text-[var(--status-good-text)]' : 'text-[var(--status-critical)]'}>{b.success ? 'solved' : 'failed'}</span>
+                          <span className={b.success ? 'text-[var(--status-good-text)]' : 'text-[var(--status-critical)]'}>{b.success ? 'fixed' : 'not fixed'}</span>
                         </td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               ) : (
-                <p className="text-sm text-muted-foreground">{['full_noctx', 'freetext', 'full_nosig'].includes(mode) ? 'This mode has no context check, so nothing is ever blocked.' : 'No lessons were blocked.'}</p>
+                <p className="text-sm text-muted-foreground">{['full_noctx', 'freetext', 'full_nosig'].includes(mode) ? 'This version has no safety check, so nothing is ever blocked.' : 'No lessons were blocked.'}</p>
               )}
             </CardContent>
           </Card>

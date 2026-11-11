@@ -143,7 +143,14 @@
     --series-5: #e87ba4; --series-6: #008300; --series-7: #6250d6; --series-8: #e34948;
     --status-good: #0ca30c; --status-good-text: #006300; --status-warning: #fab219;
     --status-critical: #d03b3b;
+    --status-good-soft: color-mix(in oklab, #0ca30c 45%, var(--background));
     --node-glow: oklch(0.62 0.17 255);
+    /* Modes: our agent blue, diagnosis-only orange, every other mode a distinct gray (never green/red). */
+    --mode-full: #2a78d6; --mode-diag: #eb6834;
+    --mode-g1: #4a4945; --mode-g2: #6b6a65; --mode-g3: #8b8983; --mode-g4: #aaa8a0; --mode-g5: #c6c4bc;
+    /* Failure types (validated: dataviz validate_palette.js, adjacent pairs, light + dark). */
+    --family-1: #6250d6; --family-2: #c98500; --family-3: #0e8fb0; --family-4: #d6457b;
+    --family-5: #3f6fd0; --family-6: #b4581c; --family-7: #b04fc4; --family-8: #9c7a1c;
 }
 .dark {
     --viz-surface: #1a1a19;
@@ -156,9 +163,17 @@
     --series-5: #d55181; --series-6: #008300; --series-7: #9085e9; --series-8: #e66767;
     --status-good-text: #0ca30c;
     --node-glow: oklch(0.7 0.16 255);
+    --status-good-soft: color-mix(in oklab, #0ca30c 55%, white);
+    --mode-full: #3987e5; --mode-diag: #d95926;
+    --mode-g1: #d6d4cd; --mode-g2: #b0aea6; --mode-g3: #8e8c85; --mode-g4: #6f6d68; --mode-g5: #565550;
+    --family-1: #9085e9; --family-2: #c98500; --family-3: #1fa3c4; --family-4: #e0608f;
+    --family-5: #5b8ae6; --family-6: #d06a2c; --family-7: #c26bd4; --family-8: #a8842a;
 }
 html { color-scheme: light; }
 html.dark { color-scheme: dark; }
 .tabular { font-variant-numeric: tabular-nums; }
 /* React Flow inherits the app theme */
 .react-flow { --xy-background-color: transparent; }
+/* Presentation mode: everything sized in rem grows with the root font size. */
+html.present { font-size: 18px; }
+@media (min-width: 1600px) { html.present { font-size: 19px; } }

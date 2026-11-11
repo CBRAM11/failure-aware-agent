@@ -1,10 +1,13 @@
-import { AlertTriangle, ListTree, Loader2, Radio, Square, Zap } from 'lucide-react'
-import { useEffect, useMemo } from 'react'
+import { AnimatePresence, motion } from 'framer-motion'
+import { AlertTriangle, BookOpen, ChevronLeft, ChevronRight, ListTree, Loader2, Play, Radio, Square, X, Zap } from 'lucide-react'
+import { useEffect, useMemo, useRef } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { AgentGraph } from '@/components/AgentGraph'
+import { CustomTaskPanel, useCustomTasks } from '@/components/CustomTaskPanel'
 import { Field, ModePicker, Picker, Segmented } from '@/components/Field'
-import { ErrorNote, Loading, PageHeader } from '@/components/Layout'
-import { ErrorPanel, FixesPanel, LessonsPanel, ReplayControls, StepTimeline, VerdictBanner } from '@/components/RunPanels'
+import { ModeName, Takeaway, Term } from '@/components/help'
+import { ErrorNote, Loading, PageHeader, PresentToggle } from '@/components/Layout'
+import { ErrorPanel, FixesPanel, LessonsPanel, ReplayControls, StepCaption, StepsPanel, VerdictBanner } from '@/components/RunPanels'
 import { TaskPicker } from '@/components/TaskPicker'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -14,32 +17,66 @@ import { usePlayer } from '@/hooks/usePlayer'
 import { useApi, type ModeInfo, type Replay, type RunResult, type Task } from '@/lib/api'
 import { derive } from '@/lib/derive'
 import { NO_MEMORY_MODES } from '@/lib/graph'
-import { FAMILY_LABEL, MODE_SHORT, SPLIT_INFO, fmtK } from '@/lib/modes'
+import { FAMILY_LABEL, SPLIT_INFO, fmtK, runLabel } from '@/lib/modes'
+import { usePresent } from '@/lib/present'
+import { cn } from '@/lib/utils'
+
+// The guided story: three recorded replays of our agent in Run 2 (seed 1). In Run 2 the story is clean:
+// the "function removed" lesson is confirmed on t02, reused on t06 (fixed after one failed check) and
+// blocked on the trap t24. (In Run 1 our agent did not manage t06, so Run 2 tells the story.)
+const STORY_SEED = 1
+const STORY = [
+  {
+    task: 't02',
+    title: 'Learning a lesson',
+    text: 'The project breaks because the newest version of a package removed a function the demo uses. The agent works out the cause, pins the older version, and saves the lesson “pin a version that still has the function” (first written on t18 earlier in this run; here it is confirmed and gains trust).',
+  },
+  {
+    task: 't06',
+    title: 'Reusing it on a new project',
+    text: 'A different package, the same kind of failure. The agent finds the saved lesson in memory, applies it, and the project works after one failed check.',
+  },
+  {
+    task: 't24',
+    title: 'Refusing it when it does not fit',
+    text: 'The same error message again, but here a local file framekit.py hides the real package. The safety check sees that this project is different and blocks the old lesson; the agent reuses the right lesson instead and renames the file.',
+  },
+]
 
 export default function LiveRun() {
   const [params, setParams] = useSearchParams()
-  const taskId = params.get('task') ?? 't24'
-  const mode = params.get('mode') ?? 'full'
-  const seed = Number(params.get('seed') ?? 0)
-  const source = (params.get('source') ?? 'replay') as 'replay' | 'live'
+  const { present } = usePresent()
+  const storyStep = Number(params.get('story') ?? 0) // 1..3 while the guided story runs
+  const story = storyStep >= 1 && storyStep <= STORY.length ? STORY[storyStep - 1] : null
+  const taskId = story ? story.task : (params.get('task') ?? 't24')
+  const mode = story ? 'full' : (params.get('mode') ?? 'full')
+  const seed = story ? STORY_SEED : Number(params.get('seed') ?? 0)
+  const isCustom = /^c\d+$/.test(taskId)
+  const source = (isCustom ? 'live' : story ? 'replay' : (params.get('source') ?? 'replay')) as 'replay' | 'live'
   const provider = params.get('provider') ?? 'groq'
   const memory = params.get('memory') ?? 'recorded'
-  const set = (k: string, v: string | number) => {
+  const set = (o: Record<string, string | number | null>) => {
     const p = new URLSearchParams(params)
-    p.set(k, String(v))
+    for (const [k, v] of Object.entries(o)) {
+      if (v == null) p.delete(k)
+      else p.set(k, String(v))
+    }
     setParams(p, { replace: true })
   }
 
   const tasks = useApi<{ tasks: Task[] }>('/tasks')
+  const custom = useCustomTasks()
   const modes = useApi<{ modes: ModeInfo[] }>('/modes')
   const rows = useApi<{ rows: (RunResult & { task: string })[] }>(`/results/${mode}/${seed}`)
   const replay = useApi<Replay>(source === 'replay' ? `/replay/${mode}/${seed}/${taskId}` : null)
   const live = useLive()
 
   const steps = source === 'replay' ? (replay.data?.steps ?? []) : live.steps
-  const player = usePlayer(steps.length, { speed: 3 })
+  const calm = present || !!story
+  const player = usePlayer(steps.length, { speed: calm ? 1.5 : 3 })
   useEffect(() => {
     player.reset()
+    player.setSpeed(calm ? 1.5 : 3)
     if (source === 'replay' && replay.data) player.setPlaying(true)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [replay.data, source])
@@ -52,7 +89,21 @@ export default function LiveRun() {
       ? { ...derived, previous: derived.active, active: live.node }
       : derived
 
-  const task = tasks.data?.tasks.find((t) => t.id === taskId)
+  // Guided story: when a replay finishes, move on to the next part after a short pause.
+  const advance = useRef<number | null>(null)
+  useEffect(() => {
+    if (advance.current) window.clearTimeout(advance.current)
+    if (story && derived.finished && player.index === steps.length - 1 && storyStep < STORY.length && !player.playing) {
+      advance.current = window.setTimeout(() => set({ story: storyStep + 1 }), 3500)
+    }
+    return () => {
+      if (advance.current) window.clearTimeout(advance.current)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [story, derived.finished, player.index, player.playing, steps.length, storyStep])
+
+  const allTasks = useMemo(() => [...custom.tasks, ...(tasks.data?.tasks ?? [])], [custom.tasks, tasks.data])
+  const task = allTasks.find((t) => t.id === taskId)
   const outcome = useMemo(
     () => Object.fromEntries((rows.data?.rows ?? []).map((r) => [r.task, { success: r.success, retries: r.retries }])),
     [rows.data],
@@ -70,125 +121,224 @@ export default function LiveRun() {
       memory: memory === 'recorded' && !NO_MEMORY_MODES.has(mode) && modeList.includes(mode) ? `main/${mode}/${seed}` : null,
     })
 
+  const stageTakeaway = !d.current
+    ? source === 'live'
+      ? 'Press “Run live” to start the agent on this task.'
+      : 'The highlighted box is the step the agent is doing now.'
+    : d.finished
+      ? d.passed
+        ? `Fixed after ${d.failedChecks} failed fix attempt${d.failedChecks === 1 ? '' : 's'}.`
+        : `Not fixed: the agent gave up after ${d.failedChecks} failed fix attempts.`
+      : 'The highlighted box is the step the agent is doing now; the sentence below says what is happening.'
+
   return (
     <div>
-      <PageHeader
-        title="Live Run"
-        description="Pick a task and a mode. Replay steps through a recorded run from results/main; Live runs the real agent on the task right now and streams every graph node."
-      />
-      <div className="grid gap-4 lg:grid-cols-[360px_minmax(0,1fr)]">
-        {/* ---------------------------------------------------------------- controls */}
-        <div className="space-y-4">
-          <Card className="gap-3 py-4">
-            <CardContent className="space-y-3 px-4">
-              <Segmented
-                value={source}
-                onChange={(v) => set('source', v)}
-                ariaLabel="Source"
-                options={[
-                  { value: 'replay', label: <span className="flex items-center gap-1.5"><ListTree className="size-3.5" />Replay</span> },
-                  { value: 'live', label: <span className="flex items-center gap-1.5"><Radio className="size-3.5" />Live</span> },
-                ]}
-              />
-              <div className="grid grid-cols-2 gap-2">
-                <Field label="Mode">
-                  <ModePicker value={mode} onChange={(m) => set('mode', m)} modes={source === 'live' ? allModes : modeList} />
-                </Field>
-                <Field label={source === 'live' ? 'Memory from seed' : 'Seed'}>
-                  <Picker value={seed} onChange={(s) => set('seed', s)} options={seeds.map((s) => ({ value: s, label: `seed ${s}` }))} ariaLabel="Seed" />
-                </Field>
-              </div>
-              <p className="text-xs text-muted-foreground">{MODE_SHORT[mode]}</p>
-              {source === 'live' && (
-                <div className="space-y-3 border-t pt-3">
-                  <div className="grid grid-cols-2 gap-2">
-                    <Field label="LLM">
-                      <Picker
-                        value={provider}
-                        onChange={(p) => set('provider', p)}
-                        ariaLabel="LLM provider"
-                        options={[
-                          { value: 'groq', label: 'Groq' },
-                          { value: 'gemini', label: 'Gemini' },
-                          { value: 'scripted', label: 'Scripted (offline)' },
-                        ]}
-                      />
-                    </Field>
-                    <Field label="Start memory">
-                      <Picker
-                        value={memory}
-                        onChange={(m) => set('memory', m)}
-                        ariaLabel="Start memory"
-                        options={[
-                          { value: 'recorded', label: 'Recorded (copy)' },
-                          { value: 'empty', label: 'Empty' },
-                        ]}
-                      />
-                    </Field>
+      {!present && (
+        <PageHeader
+          title="Live Run"
+          description={
+            <>
+              Pick a task and a version of the agent. <Term k="replay">Replay</Term> plays back what it did in the experiment; <Term k="live">Live</Term> runs the real agent now.
+            </>
+          }
+          help={[
+            'The diagram shows the agent’s steps; the glowing box is the step it is doing right now, and the sentence under the diagram says what is happening in plain words.',
+            'Below it: the error, the lessons from earlier tasks (green = reused, red = blocked because this project is different), each fix attempt, and every step.',
+            'On the left you pick the task and the version. “Guided story” plays three short replays that show the main idea.',
+            'You can also build a brand-new broken project and run the agent on it live (it is not counted in the results).',
+          ]}
+        >
+          {!story && (
+            <Button onClick={() => set({ story: 1 })}>
+              <BookOpen /> Guided story
+            </Button>
+          )}
+          <PresentToggle />
+        </PageHeader>
+      )}
+
+      <AnimatePresence>
+        {story && (
+          <motion.div initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}>
+            <Card className="mb-4 gap-2 border-[var(--node-glow)] py-4">
+              <CardContent className="flex flex-wrap items-start gap-3 px-4">
+                <div className="flex gap-1.5 pt-1" aria-hidden>
+                  {STORY.map((_, k) => (
+                    <span key={k} className={cn('h-1.5 w-8 rounded-full', k < storyStep ? 'bg-[var(--node-glow)]' : 'bg-muted')} />
+                  ))}
+                </div>
+                <div className="min-w-0 flex-1 basis-80">
+                  <div className="text-xs text-muted-foreground">
+                    Guided story · part {storyStep} of {STORY.length} · our agent, {runLabel(STORY_SEED)} · task {story.task}
                   </div>
-                  <p className="text-xs text-muted-foreground">
-                    {memory === 'recorded' && !NO_MEMORY_MODES.has(mode)
-                      ? `Starts from a copy of the final memory of ${mode} seed ${seed}; results/ is never written.`
-                      : 'Starts with empty memory.'}{' '}
-                    {provider !== 'scripted' && 'Uses API tokens (about 15–40K per task).'}
-                  </p>
-                  {live.running ? (
-                    <Button variant="destructive" className="w-full" onClick={live.stop}>
-                      <Square /> Stop
+                  <div className={cn('font-semibold', present ? 'text-2xl' : 'text-lg')}>{story.title}</div>
+                  <p className={cn('mt-1 leading-snug', present ? 'text-base' : 'text-sm')}>{story.text}</p>
+                </div>
+                <div className="flex gap-1.5">
+                  <Button variant="outline" size="sm" disabled={storyStep <= 1} onClick={() => set({ story: storyStep - 1 })}>
+                    <ChevronLeft /> Back
+                  </Button>
+                  {storyStep < STORY.length ? (
+                    <Button size="sm" onClick={() => set({ story: storyStep + 1 })}>
+                      Next <ChevronRight />
                     </Button>
                   ) : (
-                    <Button className="w-full" onClick={startLive}>
-                      <Zap /> Run {taskId} live
+                    <Button size="sm" variant="secondary" onClick={() => set({ story: 1 })}>
+                      <Play /> Again
                     </Button>
                   )}
-                  {live.busy && !live.running && (
-                    <Button variant="outline" className="w-full" onClick={() => live.attach(live.busy!)}>
-                      Attach to running {live.busy.task} ({live.busy.mode})
-                    </Button>
-                  )}
+                  <Button variant="ghost" size="sm" onClick={() => set({ story: null, task: taskId, mode, seed })} aria-label="Leave the guided story">
+                    <X /> Leave
+                  </Button>
                 </div>
-              )}
-            </CardContent>
-          </Card>
-          <Card className="gap-3 py-4">
-            <CardHeader className="px-4">
-              <CardTitle className="text-sm">Task</CardTitle>
-            </CardHeader>
-            <CardContent className="max-h-[560px] overflow-y-auto px-4">
-              {tasks.data ? (
-                <TaskPicker tasks={tasks.data.tasks} value={taskId} onChange={(t) => set('task', t)} outcome={source === 'replay' ? outcome : undefined} />
-              ) : (
-                <Loading />
-              )}
-            </CardContent>
-          </Card>
-        </div>
+              </CardContent>
+            </Card>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <div className={cn('grid gap-4', !present && 'lg:grid-cols-[360px_minmax(0,1fr)]')}>
+        {/* ---------------------------------------------------------------- controls */}
+        {!present && (
+          <div className="space-y-4">
+            <Card className="gap-3 py-4">
+              <CardContent className="space-y-3 px-4">
+                <Segmented
+                  value={source}
+                  onChange={(v) => set({ source: v, story: null })}
+                  ariaLabel="Source"
+                  options={[
+                    { value: 'replay', label: <span className="flex items-center gap-1.5"><ListTree className="size-3.5" />Replay</span> },
+                    { value: 'live', label: <span className="flex items-center gap-1.5"><Radio className="size-3.5" />Live</span> },
+                  ]}
+                />
+                <div className="grid grid-cols-[minmax(0,1fr)_110px] gap-2">
+                  <Field label={<Term k="mode">Version</Term>}>
+                    <ModePicker value={mode} onChange={(m) => set({ mode: m, story: null, task: taskId })} modes={source === 'live' ? allModes : modeList} />
+                  </Field>
+                  <Field label={<Term k="seed">{source === 'live' ? 'Memory of run' : 'Run'}</Term>}>
+                    <Picker value={seed} onChange={(s) => set({ seed: s, story: null, task: taskId })} options={seeds.map((s) => ({ value: s, label: runLabel(s) }))} ariaLabel="Run" />
+                  </Field>
+                </div>
+                <ModeName mode={mode} className="text-xs" />
+                {source === 'live' && (
+                  <div className="space-y-3 border-t pt-3">
+                    <div className="grid grid-cols-2 gap-2">
+                      <Field label={<Term k="llm">AI model</Term>}>
+                        <Picker
+                          value={provider}
+                          onChange={(p) => set({ provider: p })}
+                          ariaLabel="AI model"
+                          options={[
+                            { value: 'groq', label: 'Groq' },
+                            { value: 'gemini', label: 'Gemini' },
+                            { value: 'scripted', label: 'Scripted (offline)' },
+                          ]}
+                        />
+                      </Field>
+                      <Field label={<Term k="memory">Start memory</Term>}>
+                        <Picker
+                          value={memory}
+                          onChange={(m) => set({ memory: m })}
+                          ariaLabel="Start memory"
+                          options={[
+                            { value: 'recorded', label: 'Lessons from the run' },
+                            { value: 'empty', label: 'Empty' },
+                          ]}
+                        />
+                      </Field>
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      {memory === 'recorded' && !NO_MEMORY_MODES.has(mode)
+                        ? `Starts with a copy of the lessons this version had at the end of ${runLabel(seed)}; the saved results are never changed.`
+                        : 'Starts with no lessons.'}{' '}
+                      {provider === 'scripted' ? 'The scripted model is a rule-based stand-in: not real results.' : 'Uses the AI service (about 15–40K tokens per task).'}
+                    </p>
+                    {live.running ? (
+                      <Button variant="destructive" className="w-full" onClick={live.stop}>
+                        <Square /> Stop
+                      </Button>
+                    ) : (
+                      <Button className="w-full" onClick={startLive}>
+                        <Zap /> Run {taskId} live
+                      </Button>
+                    )}
+                    {live.busy && !live.running && (
+                      <Button variant="outline" className="w-full" onClick={() => live.attach(live.busy!)}>
+                        Attach to running {live.busy.task} ({live.busy.mode})
+                      </Button>
+                    )}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+            <Card className="gap-3 py-4">
+              <CardHeader className="px-4">
+                <CardTitle className="text-sm">
+                  <Term k="task">Task</Term>
+                </CardTitle>
+                <Takeaway className="mt-1">Each card is one broken project. The dot shows whether this version fixed it in the chosen run.</Takeaway>
+              </CardHeader>
+              <CardContent className="max-h-[560px] overflow-y-auto px-4">
+                {tasks.data ? (
+                  <TaskPicker
+                    tasks={allTasks}
+                    value={taskId}
+                    onChange={(t) => set({ task: t, story: null, ...(/^c\d+$/.test(t) ? { source: 'live' } : {}) })}
+                    outcome={source === 'replay' ? outcome : undefined}
+                  />
+                ) : (
+                  <Loading />
+                )}
+              </CardContent>
+            </Card>
+            <CustomTaskPanel
+              selected={isCustom ? task : null}
+              onBuilt={(t) => {
+                custom.reload()
+                set({ task: t.id, source: 'live', story: null })
+              }}
+            />
+          </div>
+        )}
 
         {/* -------------------------------------------------------------------- stage */}
         <div className="min-w-0 space-y-4">
           <Card className="gap-3 py-4">
             <CardHeader className="px-4">
               <div className="flex flex-wrap items-center gap-2">
-                <CardTitle className="text-base">
+                <CardTitle className={present ? 'text-xl' : 'text-base'}>
                   <code>{taskId}</code> {task?.title}
                 </CardTitle>
-                {task && <Badge variant="secondary">{SPLIT_INFO[task.split]?.label}</Badge>}
+                {task && <Badge variant={task.split === 'custom' ? 'outline' : 'secondary'}>{SPLIT_INFO[task.split]?.label}</Badge>}
                 {task && <Badge variant="outline">{FAMILY_LABEL[task.family] ?? task.family}</Badge>}
+                {isCustom && <Badge variant="outline" className="border-dashed">new task · not part of the evaluation</Badge>}
                 <span className="ml-auto flex items-center gap-3 text-xs text-muted-foreground">
+                  {present && <ModeName mode={mode} short />}
                   <span className="tabular">
-                    retries <span className="text-base font-semibold text-foreground">{d.failedChecks}</span>
+                    <Term k="retries">failed fix attempts</Term> <span className="text-base font-semibold text-foreground">{d.failedChecks}</span>
                   </span>
                   {source === 'live' && <span className="tabular">{fmtK(live.tokens)} tokens</span>}
                 </span>
               </div>
+              <Takeaway className="mt-1">{stageTakeaway}</Takeaway>
               {task && (
                 <p className="text-xs text-muted-foreground">
-                  <code>{task.demo_cmd}</code> must print DEMO OK and {task.expected_output?.map((e) => `"${e}"`).join(', ')}
+                  Goal: <code>{task.demo_cmd}</code> must print “DEMO OK” and {task.expected_output?.map((e) => `“${e}”`).join(', ')}
                 </p>
               )}
             </CardHeader>
             <CardContent className="space-y-3 px-2 sm:px-4">
-              <AgentGraph mode={mode} active={d.active} previous={d.previous} visited={d.visited} verdict={d.verdict} memoryActive={d.memoryActive} className="h-[300px] sm:h-[380px]" />
+              <AgentGraph
+                mode={mode}
+                active={d.active}
+                previous={d.previous}
+                visited={d.visited}
+                verdict={d.verdict}
+                memoryActive={d.memoryActive}
+                className={present ? 'h-[420px]' : 'h-[300px] sm:h-[380px]'}
+              />
+              <StepCaption d={d} big={present || !!story} />
               {source === 'replay' ? (
                 replay.error ? (
                   <ErrorNote error={replay.error} />
@@ -198,11 +348,16 @@ export default function LiveRun() {
               ) : (
                 <div className="flex flex-wrap items-center gap-2 text-sm">
                   {live.running && <Loader2 className="size-4 animate-spin" aria-hidden />}
-                  <span className="text-muted-foreground">{live.status ?? 'Not started. Choose a task, mode and LLM, then press Run.'}</span>
+                  <span className="text-muted-foreground">{live.status ?? 'Not started. Choose a task, version and AI model, then press Run.'}</span>
                   {live.error && (
                     <span className="flex items-center gap-1 text-[var(--status-critical)]">
                       <AlertTriangle className="size-4" aria-hidden /> {live.error}
                     </span>
+                  )}
+                  {present && !live.running && (
+                    <Button size="sm" onClick={startLive}>
+                      <Zap /> Run {taskId} live
+                    </Button>
                   )}
                 </div>
               )}
@@ -214,18 +369,7 @@ export default function LiveRun() {
             <ErrorPanel d={d} />
             <LessonsPanel d={d} mode={mode} />
             <FixesPanel d={d} finalDiff={result?.final_diff} />
-            <Card className="gap-3 py-4">
-              <CardHeader className="px-4">
-                <CardTitle className="text-sm">Steps</CardTitle>
-              </CardHeader>
-              <CardContent className="px-2">
-                {steps.length ? (
-                  <StepTimeline steps={steps} index={index} onSeek={(i) => (source === 'replay' ? (player.setPlaying(false), player.setIndex(i)) : undefined)} />
-                ) : (
-                  <p className="px-2 text-sm text-muted-foreground">No steps yet.</p>
-                )}
-              </CardContent>
-            </Card>
+            <StepsPanel steps={steps} index={index} d={d} onSeek={(i) => (source === 'replay' ? (player.setPlaying(false), player.setIndex(i)) : undefined)} />
           </div>
         </div>
       </div>

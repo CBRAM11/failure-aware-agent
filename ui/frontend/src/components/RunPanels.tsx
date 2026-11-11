@@ -7,6 +7,8 @@ import {
   ChevronRight,
   Fingerprint,
   GitCompare,
+  ListOrdered,
+  MessageSquareText,
   Pause,
   Play,
   RotateCcw,
@@ -14,6 +16,7 @@ import {
   XCircle,
 } from 'lucide-react'
 import { useEffect, useRef } from 'react'
+import { Takeaway, Term } from '@/components/help'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -21,28 +24,51 @@ import { Slider } from '@/components/ui/slider'
 import { DiffView } from '@/components/DiffView'
 import { LessonCard } from '@/components/LessonCard'
 import type { Change, RunResult, Step } from '@/lib/api'
+import { blockReason, caption, plainError } from '@/lib/captions'
 import type { Derived } from '@/lib/derive'
-import { NODE_DOCS } from '@/lib/graph'
+import { NODE_DOCS, NO_MEMORY_MODES } from '@/lib/graph'
 import { FAMILY_LABEL, fmt, fmtK } from '@/lib/modes'
 import { cn } from '@/lib/utils'
 import type { usePlayer } from '@/hooks/usePlayer'
 
-const show = (v: unknown) => (typeof v === 'boolean' ? (v ? 'true' : 'false') : String(v))
+const show = (v: unknown) => (typeof v === 'boolean' ? (v ? 'yes' : 'no') : String(v))
+const FACT_LABEL: Record<string, string> = {
+  subject_is_local: 'is a local file/folder in the repo',
+  subject_is_installable: 'is an installable package',
+  example_file_exists: 'an example file exists',
+}
 
-function Panel({ title, icon: Icon, children, className, right }: { title: string; icon: typeof Brain; children: React.ReactNode; className?: string; right?: React.ReactNode }) {
+function Panel({
+  title,
+  icon: Icon,
+  children,
+  className,
+  right,
+  takeaway,
+}: {
+  title: React.ReactNode
+  icon: typeof Brain
+  children: React.ReactNode
+  className?: string
+  right?: React.ReactNode
+  takeaway?: React.ReactNode
+}) {
   return (
     <Card className={cn('gap-3 py-4', className)}>
       <CardHeader className="px-4">
-        <CardTitle className="flex items-center gap-2 text-sm">
+        <CardTitle className="flex flex-wrap items-center gap-2 text-sm">
           <Icon className="size-4 text-muted-foreground" aria-hidden />
           {title}
           <span className="ml-auto">{right}</span>
         </CardTitle>
+        {takeaway && <Takeaway className="mt-1.5">{takeaway}</Takeaway>}
       </CardHeader>
       <CardContent className="px-4">{children}</CardContent>
     </Card>
   )
 }
+
+const OUTCOME_TEXT: Record<string, string> = { helped: 'helped', harmed: 'made it worse', neutral: 'no effect' }
 
 export function ChangeList({ changes }: { changes: Change[] }) {
   if (!changes.length) return null
@@ -50,7 +76,9 @@ export function ChangeList({ changes }: { changes: Change[] }) {
     <ul className="mt-2 space-y-1 text-xs">
       {changes.map((c, i) => (
         <li key={i} className="flex flex-wrap items-center gap-1.5">
-          <code className="text-muted-foreground">{c.lesson}</code>
+          <span className="text-muted-foreground">
+            lesson <code>{c.lesson}</code>
+          </span>
           <Badge
             variant="outline"
             className={cn(
@@ -58,12 +86,12 @@ export function ChangeList({ changes }: { changes: Change[] }) {
               c.outcome === 'harmed' && 'border-[var(--status-critical)] text-[var(--status-critical)]',
             )}
           >
-            {c.outcome}
+            {OUTCOME_TEXT[c.outcome] ?? c.outcome}
           </Badge>
           <span className="text-muted-foreground">{c.why}</span>
           {c.before != null && c.after != null && c.before !== c.after && (
             <span className="tabular">
-              {fmt(c.before)} → {fmt(c.after)}
+              <Term k="confidence">trust</Term> {fmt(c.before)} → {fmt(c.after)}
             </span>
           )}
           {c.retired && <Badge variant="destructive">retired</Badge>}
@@ -75,33 +103,45 @@ export function ChangeList({ changes }: { changes: Change[] }) {
 
 export function ErrorPanel({ d }: { d: Derived }) {
   return (
-    <Panel title="Error & failure signature" icon={Fingerprint} right={d.failedChecks ? <Badge variant="outline" className="tabular">check #{d.failedChecks}</Badge> : null}>
+    <Panel
+      title="What went wrong"
+      icon={Fingerprint}
+      takeaway={d.error ? `The demo failed because ${plainError(d.error, d.signature)}.` : null}
+      right={d.failedChecks ? <Badge variant="outline" className="tabular">check #{d.failedChecks}</Badge> : null}
+    >
       {d.error ? (
         <div className="space-y-2">
           <pre className="whitespace-pre-wrap break-words rounded-md bg-muted/60 px-2.5 py-2 font-mono text-xs">{d.error}</pre>
           {d.signature && (
             <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs">
-              <dt className="text-muted-foreground">type</dt>
-              <dd className="font-mono">{d.signature.error_type}</dd>
-              <dt className="text-muted-foreground">pattern</dt>
-              <dd className="font-mono">{d.signature.pattern}</dd>
+              <dt className="text-muted-foreground">
+                <Term k="signature">error type</Term>
+              </dt>
+              <dd className="font-mono">
+                {d.signature.error_type}: {d.signature.pattern}
+              </dd>
               {d.signature.subject && (
                 <>
-                  <dt className="text-muted-foreground">subject</dt>
+                  <dt className="text-muted-foreground">about</dt>
                   <dd className="font-mono">{d.signature.subject}</dd>
                 </>
               )}
               {Object.entries(d.signature.context ?? {}).map(([k, v]) => (
                 <div key={k} className="contents">
-                  <dt className="text-muted-foreground">{k}</dt>
-                  <dd className="font-mono">{show(v)}</dd>
+                  <dt className="text-muted-foreground" title={k}>
+                    {d.signature?.subject ? `‘${d.signature.subject}’ ` : ''}
+                    {FACT_LABEL[k] ?? k}?
+                  </dt>
+                  <dd className="font-mono" title={`${k} = ${String(v)}`}>
+                    {show(v)} <span className="text-muted-foreground">({k})</span>
+                  </dd>
                 </div>
               ))}
             </dl>
           )}
         </div>
       ) : (
-        <p className="text-sm text-muted-foreground">{d.passed ? 'No failure left.' : 'Waiting for the first check…'}</p>
+        <p className="text-sm text-muted-foreground">{d.passed ? 'Nothing is failing any more.' : 'Waiting for the first check…'}</p>
       )}
     </Panel>
   )
@@ -109,21 +149,30 @@ export function ErrorPanel({ d }: { d: Derived }) {
 
 export function LessonsPanel({ d, mode }: { d: Derived; mode: string }) {
   const none = !d.retrieved.length && !d.blocked.length
+  const subject = d.signature?.subject
+  const takeaway = NO_MEMORY_MODES.has(mode)
+    ? 'This version keeps no lessons between tasks, so it starts from zero every time.'
+    : !d.current
+      ? null
+      : none
+        ? 'No saved lesson matches this type of error yet.'
+        : d.blocked.length
+          ? `${d.blocked.length} past lesson${d.blocked.length > 1 ? 's were' : ' was'} blocked because ${blockReason(d.blocked[0], subject)}${d.retrieved.length ? `; ${d.retrieved.length} fitting lesson${d.retrieved.length > 1 ? 's were' : ' was'} reused` : ''}.`
+          : `${d.retrieved.length} past lesson${d.retrieved.length > 1 ? 's match' : ' matches'} this error type and ${d.retrieved.length > 1 ? 'are' : 'is'} reused.`
   return (
     <Panel
-      title="Lessons"
+      title={<Term k="lesson">Lessons from earlier tasks</Term>}
       icon={AlertTriangle}
+      takeaway={takeaway}
       right={
         <span className="flex gap-1">
-          <Badge variant="outline" className="border-[var(--status-good)] tabular text-[var(--status-good-text)]">{d.retrieved.length} retrieved</Badge>
+          <Badge variant="outline" className="border-[var(--status-good)] tabular text-[var(--status-good-text)]">{d.retrieved.length} reused</Badge>
           <Badge variant="outline" className="border-[var(--status-critical)] tabular text-[var(--status-critical)]">{d.blocked.length} blocked</Badge>
         </span>
       }
     >
       {none ? (
-        <p className="text-sm text-muted-foreground">
-          {['none', 'reflexion', 'diag_only'].includes(mode) ? 'This mode keeps no cross-task memory.' : 'No matching lessons in memory for this failure.'}
-        </p>
+        <p className="text-sm text-muted-foreground">{NO_MEMORY_MODES.has(mode) ? 'No memory in this version.' : 'Nothing found in memory for this error.'}</p>
       ) : (
         <div className="space-y-2">
           <AnimatePresence initial={false}>
@@ -131,7 +180,7 @@ export function LessonsPanel({ d, mode }: { d: Derived; mode: string }) {
               <LessonCard key={`r-${l.id}`} lesson={l} variant="retrieved" />
             ))}
             {d.blocked.map((l) => (
-              <LessonCard key={`b-${l.id}`} lesson={l} variant="blocked" />
+              <LessonCard key={`b-${l.id}`} lesson={l} variant="blocked" subject={subject} />
             ))}
           </AnimatePresence>
         </div>
@@ -139,7 +188,7 @@ export function LessonsPanel({ d, mode }: { d: Derived; mode: string }) {
       {d.diagnosis && (
         <div className="mt-3 rounded-md border bg-muted/30 px-3 py-2">
           <div className="flex items-center gap-1.5 text-xs font-medium">
-            <Brain className="size-3.5" aria-hidden /> Diagnosis
+            <Brain className="size-3.5" aria-hidden /> <Term k="diagnosis">Diagnosis</Term>
             {d.diagnosis.category && <Badge variant="secondary">{FAMILY_LABEL[d.diagnosis.category] ?? d.diagnosis.category}</Badge>}
           </div>
           <p className="mt-1 text-xs leading-snug">{d.diagnosis.text}</p>
@@ -150,8 +199,12 @@ export function LessonsPanel({ d, mode }: { d: Derived; mode: string }) {
 }
 
 export function FixesPanel({ d, finalDiff }: { d: Derived; finalDiff?: string | null }) {
+  const last = d.attempts[d.attempts.length - 1]
+  const takeaway = !d.attempts.length
+    ? null
+    : `${d.attempts.length} fix attempt${d.attempts.length > 1 ? 's' : ''} checked so far; the last one ${last?.verdict === 'pass' ? 'worked' : 'still failed'}.`
   return (
-    <Panel title="Fix attempts" icon={GitCompare} right={<Badge variant="outline" className="tabular">{d.attempts.length} checked</Badge>}>
+    <Panel title={<Term k="retries">Fix attempts</Term>} icon={GitCompare} takeaway={takeaway} right={<Badge variant="outline" className="tabular">{d.attempts.length} checked</Badge>}>
       {!d.attempts.length ? (
         <p className="text-sm text-muted-foreground">No fix attempt checked yet.</p>
       ) : (
@@ -170,13 +223,13 @@ export function FixesPanel({ d, finalDiff }: { d: Derived; finalDiff?: string | 
                   </span>
                 )}
               </div>
-              <DiffView diff={a.diff} empty="This attempt changed no repo files." />
+              <DiffView diff={a.diff} empty="This attempt changed no files in the project." />
               <ChangeList changes={a.changes} />
             </motion.div>
           ))}
           {d.finished && finalDiff != null && d.attempts.length > 1 && (
             <details className="text-xs">
-              <summary className="cursor-pointer text-muted-foreground">Net change of the whole task</summary>
+              <summary className="cursor-pointer text-muted-foreground">Everything the agent changed in this task</summary>
               <DiffView diff={finalDiff} className="mt-2" />
             </details>
           )}
@@ -203,14 +256,15 @@ export function VerdictBanner({ d, result }: { d: Derived; result?: RunResult | 
             {d.passed ? <CheckCircle2 className="size-5" aria-hidden /> : <XCircle className="size-5" aria-hidden />}
             {d.passed ? 'PASS' : 'FAIL'}
           </span>
+          <span className="text-sm">{d.passed ? 'Fixed: the demo prints the expected results.' : 'Not fixed: the agent ran out of attempts.'}</span>
           <span className="text-sm text-muted-foreground">
-            {d.failedChecks} failed check{d.failedChecks === 1 ? '' : 's'}
-            {result?.tokens != null && ` · ${fmtK(result.tokens)} tokens`}
-            {result?.llm_calls != null && ` · ${result.llm_calls} LLM calls`}
+            {d.failedChecks} failed <Term k="retries">fix attempt{d.failedChecks === 1 ? '' : 's'}</Term>
+            {result?.tokens != null && <> · {fmtK(result.tokens)} <Term k="tokens">tokens</Term></>}
+            {result?.llm_calls != null && ` · ${result.llm_calls} AI calls`}
             {result?.seconds != null && ` · ${result.seconds}s`}
           </span>
-          {!!d.stored.length && <Badge variant="secondary">stored lesson {d.stored.join(', ')}</Badge>}
-          {result?.modified_demo && <Badge variant="outline">modified demo</Badge>}
+          {!!d.stored.length && <Badge variant="secondary">lesson saved: {d.stored.join(', ')}</Badge>}
+          {result?.modified_demo && <Badge variant="outline">edited the demo file</Badge>}
           {d.learnChanges.length > 0 && <ChangeList changes={d.learnChanges} />}
         </motion.div>
       )}
@@ -218,30 +272,55 @@ export function VerdictBanner({ d, result }: { d: Derived; result?: RunResult | 
   )
 }
 
-const KIND_LABEL: Record<string, string> = {
-  fail: 'check failed',
-  pass: 'check passed',
-  memory: 'memory',
-  probe: 'probe',
-  diagnosis: 'diagnosis',
-  call: 'tool call',
-  exec: 'executed',
-  skip: 'skipped',
-  stored: 'lesson stored',
-  end: 'end',
-  reflect: 'reflection',
-  note: 'note',
+/** The plain-English sentence for the current step (big in presentation mode). */
+export function StepCaption({ d, big, className }: { d: Derived; big?: boolean; className?: string }) {
+  const text = caption(d.current, { subject: d.signature?.subject })
+  const tone = d.current?.kind === 'fail' ? 'critical' : d.current?.kind === 'pass' ? 'good' : d.current?.kind === 'memory' && d.blocked.length ? 'critical' : null
+  return (
+    <div
+      className={cn(
+        'flex items-start gap-2 rounded-xl border bg-muted/40 px-3 py-2',
+        big && 'px-4 py-3',
+        tone === 'critical' && 'border-[var(--status-critical)]',
+        tone === 'good' && 'border-[var(--status-good)]',
+        className,
+      )}
+      aria-live="polite"
+      data-caption
+    >
+      <MessageSquareText className={cn('mt-0.5 shrink-0 text-muted-foreground', big ? 'size-5' : 'size-4')} aria-hidden />
+      <AnimatePresence mode="wait">
+        <motion.p
+          key={text}
+          initial={{ opacity: 0, y: 4 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -4 }}
+          transition={{ duration: 0.15 }}
+          className={cn('leading-snug', big ? 'text-lg font-medium' : 'text-sm')}
+        >
+          {text}
+        </motion.p>
+      </AnimatePresence>
+    </div>
+  )
 }
 
-export function StepTimeline({ steps, index, onSeek, className }: { steps: Step[]; index: number; onSeek: (i: number) => void; className?: string }) {
+export function StepTimeline({ steps, index, onSeek, className, subject }: { steps: Step[]; index: number; onSeek: (i: number) => void; className?: string; subject?: string | null }) {
   const ref = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    ref.current?.querySelector(`[data-i="${index}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    // Scroll only this list (scrollIntoView would also scroll the page and drag everything with it).
+    const box = ref.current
+    const row = box?.querySelector<HTMLElement>(`[data-i="${index}"]`)
+    if (!box || !row) return
+    const top = row.offsetTop // the box is `relative`, so this is relative to the box
+    if (top < box.scrollTop || top + row.offsetHeight > box.scrollTop + box.clientHeight) {
+      box.scrollTo({ top: top - box.clientHeight / 2, behavior: 'smooth' })
+    }
   }, [index])
   // tools steps duplicate the act call: show them merged
   const rows = steps.filter((s) => s.node !== 'tools')
   return (
-    <div ref={ref} className={cn('max-h-[320px] space-y-0.5 overflow-y-auto pr-1', className)}>
+    <div ref={ref} className={cn('relative max-h-[320px] space-y-0.5 overflow-y-auto pr-1', className)}>
       {rows.map((s) => {
         const past = s.i <= index
         const cur = s.i === index || (steps[index]?.node === 'tools' && s.i === index - 1)
@@ -250,6 +329,7 @@ export function StepTimeline({ steps, index, onSeek, className }: { steps: Step[
             key={s.i}
             data-i={s.i}
             onClick={() => onSeek(s.i)}
+            title={s.text}
             className={cn(
               'flex w-full items-start gap-2 rounded-md px-2 py-1 text-left text-xs transition-colors hover:bg-accent',
               !past && 'opacity-40',
@@ -263,15 +343,27 @@ export function StepTimeline({ steps, index, onSeek, className }: { steps: Step[
               )}
               aria-hidden
             />
-            <span className="w-16 shrink-0 font-medium">{NODE_DOCS[s.node].title}</span>
-            <span className="w-20 shrink-0 text-muted-foreground">{KIND_LABEL[s.kind] ?? s.kind}</span>
-            <span className="min-w-0 flex-1 truncate font-mono text-[11px]" title={s.text}>
-              {s.text}
-            </span>
+            <span className="w-20 shrink-0 font-medium">{NODE_DOCS[s.node].title}</span>
+            <span className="min-w-0 flex-1 truncate">{caption(s, { subject })}</span>
           </button>
         )
       })}
     </div>
+  )
+}
+
+export function StepsPanel({ steps, index, onSeek, d }: { steps: Step[]; index: number; onSeek: (i: number) => void; d: Derived }) {
+  const shown = steps.filter((s) => s.node !== 'tools')
+  const actions = shown.filter((s) => s.kind === 'call').length
+  const checks = shown.filter((s) => s.kind === 'fail' || s.kind === 'pass').length
+  return (
+    <Panel
+      title="Every step"
+      icon={ListOrdered}
+      takeaway={steps.length ? `${shown.length} steps in total: ${checks} check${checks === 1 ? '' : 's'} and ${actions} action${actions === 1 ? '' : 's'} by the agent. Click one to jump there.` : null}
+    >
+      {steps.length ? <StepTimeline steps={steps} index={index} onSeek={onSeek} subject={d.signature?.subject} className="-mx-2" /> : <p className="text-sm text-muted-foreground">No steps yet.</p>}
+    </Panel>
   )
 }
 
@@ -299,7 +391,7 @@ export function ReplayControls({ player, total, className }: { player: ReturnTyp
       <div className="ml-auto flex min-w-[180px] items-center gap-2">
         <span className="text-xs text-muted-foreground">speed</span>
         <Slider min={0.5} max={12} step={0.5} value={[player.speed]} onValueChange={(v) => player.setSpeed(v[0])} className="w-28" aria-label="Replay speed" />
-        <span className="w-14 tabular text-xs">{player.speed} st/s</span>
+        <span className="w-20 tabular text-xs">{player.speed} steps/s</span>
       </div>
     </div>
   )

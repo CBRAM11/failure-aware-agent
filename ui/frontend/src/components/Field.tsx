@@ -1,14 +1,14 @@
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
-import { MODE_LABEL, modeColor } from '@/lib/modes'
+import { MODE_NAME, modeColor } from '@/lib/modes'
 import { cn } from '@/lib/utils'
 
-export function Field({ label, children, className }: { label: string; children: React.ReactNode; className?: string }) {
+export function Field({ label, children, className }: { label: React.ReactNode; children: React.ReactNode; className?: string }) {
   return (
-    <label className={cn('flex flex-col gap-1', className)}>
+    <div className={cn('flex flex-col gap-1', className)}>
       <span className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{label}</span>
       {children}
-    </label>
+    </div>
   )
 }
 
@@ -54,9 +54,10 @@ export function ModePicker({ value, onChange, modes, ariaLabel = 'Mode' }: { val
       options={modes.map((m) => ({
         value: m,
         label: (
-          <span className="flex items-center gap-2">
+          <span className="flex min-w-0 items-center gap-2">
             <ModeDot mode={m} />
-            {MODE_LABEL[m] ?? m}
+            <span className="truncate">{MODE_NAME[m] ?? m}</span>
+            <span className="hidden font-mono text-[10px] text-muted-foreground sm:inline">{m}</span>
           </span>
         ),
       }))}

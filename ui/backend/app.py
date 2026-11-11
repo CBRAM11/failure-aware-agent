@@ -18,6 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from . import custom as C
 from . import data as D
 from . import live as L
 
@@ -119,6 +120,33 @@ def stats(run: str = "main", ref: str = "full", price_in: float = Query(0.15), p
 @app.get("/api/graph")
 def graph():
     return ok({"help": D.NODE_HELP})
+
+
+# ------------------------------------------------------------------- custom (new) tasks
+class CustomRequest(BaseModel):
+    failure: str
+    package: str
+
+
+@app.get("/api/custom/options")
+def custom_options():
+    return ok(C.options())
+
+
+@app.get("/api/custom")
+def custom_list():
+    return ok({"tasks": C.load_all()})
+
+
+@app.post("/api/custom")
+def custom_build(req: CustomRequest):
+    """Generate a new broken repo (not part of the evaluation); takes ~10-30 s (two sandbox runs)."""
+    try:
+        return ok(C.build(req.failure, req.package))
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    except RuntimeError as e:
+        raise HTTPException(500, str(e)) from None
 
 
 # ------------------------------------------------------------------------------------ live

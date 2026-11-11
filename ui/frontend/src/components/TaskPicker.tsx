@@ -3,7 +3,7 @@ import type { Task } from '@/lib/api'
 import { FAMILY_LABEL, SPLIT_INFO } from '@/lib/modes'
 import { cn } from '@/lib/utils'
 
-const SPLITS = ['train', 'near', 'trap', 'far'] as const
+const SPLITS = ['custom', 'train', 'near', 'trap', 'far'] as const
 
 /** Task cards grouped by split. `outcome` (optional) marks each task's recorded result for the chosen mode/seed. */
 export function TaskPicker({
@@ -25,7 +25,7 @@ export function TaskPicker({
         return (
           <section key={s}>
             <div className="mb-1.5 flex items-baseline gap-2">
-              <h3 className="text-xs font-semibold uppercase tracking-wide">{SPLIT_INFO[s].label}</h3>
+              <h3 className="shrink-0 text-xs font-semibold uppercase tracking-wide">{SPLIT_INFO[s].label}</h3>
               <span className="text-xs text-muted-foreground">{SPLIT_INFO[s].blurb}</span>
             </div>
             <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3 lg:grid-cols-2 xl:grid-cols-3">
@@ -40,6 +40,7 @@ export function TaskPicker({
                     onClick={() => onChange(t.id)}
                     className={cn(
                       'rounded-lg border bg-card px-2.5 py-2 text-left transition-colors hover:bg-accent',
+                      t.split === 'custom' && 'border-dashed',
                       sel && 'border-[var(--node-glow)] ring-1 ring-[var(--node-glow)]',
                     )}
                     aria-pressed={sel}
@@ -52,8 +53,8 @@ export function TaskPicker({
                             'ml-auto size-2 rounded-full',
                             o.success ? 'bg-[var(--status-good)]' : 'bg-[var(--status-critical)]',
                           )}
-                          title={`${o.success ? 'solved' : 'failed'} · ${o.retries} retries`}
-                          aria-label={o.success ? 'solved' : 'failed'}
+                          title={`${o.success ? 'fixed' : 'not fixed'} in the recorded run · ${o.retries} failed fix attempts`}
+                          aria-label={o.success ? 'fixed' : 'not fixed'}
                         />
                       )}
                     </div>

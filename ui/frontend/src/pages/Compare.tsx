@@ -3,16 +3,18 @@ import { ArrowLeftRight, CheckCircle2, XCircle } from 'lucide-react'
 import { useEffect, useMemo } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { AgentGraph } from '@/components/AgentGraph'
-import { Field, ModeDot, ModePicker, Picker, Segmented } from '@/components/Field'
+import { Field, ModePicker, Picker, Segmented } from '@/components/Field'
+import { ModeName, Takeaway, Term } from '@/components/help'
 import { ErrorNote, Loading, PageHeader } from '@/components/Layout'
-import { FixesPanel, LessonsPanel, ReplayControls, VerdictBanner } from '@/components/RunPanels'
+import { FixesPanel, LessonsPanel, ReplayControls, StepCaption, VerdictBanner } from '@/components/RunPanels'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { usePlayer } from '@/hooks/usePlayer'
 import { useApi, type ModeInfo, type Replay, type Step, type Task } from '@/lib/api'
 import { derive } from '@/lib/derive'
-import { FAMILY_LABEL, MODE_SHORT, SPLIT_INFO, fmtK } from '@/lib/modes'
+import { FAMILY_LABEL, SPLIT_INFO, fmtK, phrase, runLabel } from '@/lib/modes'
+import { usePresent } from '@/lib/present'
 import { cn } from '@/lib/utils'
 
 /**
@@ -51,31 +53,34 @@ function align(a: Step[], b: Step[], sync: 'step' | 'check'): [number[], number[
   return [ia, ib]
 }
 
-function Side({ mode, replay, index }: { mode: string; replay: Replay | null; index: number }) {
+function Side({ mode, replay, index, big }: { mode: string; replay: Replay | null; index: number; big?: boolean }) {
   const d = useMemo(() => derive(replay?.steps ?? [], index), [replay, index])
   const done = d.finished
   return (
     <div className="min-w-0 space-y-3">
       <Card className="gap-2 py-4">
         <CardHeader className="px-4">
-          <div className="flex items-center gap-2">
-            <ModeDot mode={mode} />
-            <CardTitle className="text-base">{mode}</CardTitle>
-            <span className="truncate text-xs text-muted-foreground">{MODE_SHORT[mode]}</span>
-          </div>
+          <CardTitle className="text-base">
+            <ModeName mode={mode} />
+          </CardTitle>
         </CardHeader>
         <CardContent className="space-y-3 px-2 sm:px-4">
           <div className="grid grid-cols-3 gap-2 text-center">
             <div className="rounded-lg border px-2 py-1.5">
-              <div className="text-[11px] text-muted-foreground">retries</div>
+              <div className="text-[11px] text-muted-foreground">
+                <Term k="retries">failed attempts</Term>
+              </div>
               <motion.div key={d.failedChecks} initial={{ scale: 1.3 }} animate={{ scale: 1 }} className="text-2xl font-semibold tabular">
                 {d.failedChecks}
               </motion.div>
             </div>
             <div className="rounded-lg border px-2 py-1.5">
-              <div className="text-[11px] text-muted-foreground">lessons</div>
+              <div className="text-[11px] text-muted-foreground">
+                <Term k="lesson">lessons</Term>
+              </div>
               <div className="text-sm tabular">
-                <span className="text-[var(--status-good-text)]">{d.retrieved.length}✓</span> <span className="text-[var(--status-critical)]">{d.blocked.length}⊘</span>
+                <span className="text-[var(--status-good-text)]" title="reused">{d.retrieved.length} reused</span>{' '}
+                <span className="text-[var(--status-critical)]" title="blocked">{d.blocked.length} blocked</span>
               </div>
             </div>
             <div className="rounded-lg border px-2 py-1.5">
@@ -98,10 +103,11 @@ function Side({ mode, replay, index }: { mode: string; replay: Replay | null; in
             </div>
           </div>
           <AgentGraph mode={mode} active={d.active} previous={d.previous} visited={d.visited} verdict={d.verdict} memoryActive={d.memoryActive} compact className="h-[240px] sm:h-[280px]" />
+          <StepCaption d={d} big={big} />
           <VerdictBanner d={d} result={replay?.result} />
           {done && replay?.result && (
             <p className="text-xs text-muted-foreground">
-              {fmtK(replay.result.tokens)} tokens · {replay.result.llm_calls} LLM calls · {replay.result.tool_calls} tool calls
+              {fmtK(replay.result.tokens)} <Term k="tokens">tokens</Term> · {replay.result.llm_calls} AI calls · {replay.result.tool_calls} actions
             </p>
           )}
         </CardContent>
@@ -119,6 +125,7 @@ export default function Compare() {
   const b = params.get('b') ?? 'full_noctx'
   const seed = Number(params.get('seed') ?? 0)
   const sync = (params.get('sync') ?? 'check') as 'step' | 'check'
+  const { present } = usePresent()
   const set = (o: Record<string, string | number>) => {
     const p = new URLSearchParams(params)
     for (const [k, v] of Object.entries(o)) p.set(k, String(v))
@@ -141,10 +148,24 @@ export default function Compare() {
   const task = tasks.data?.tasks.find((t) => t.id === taskId)
   const i = player.index
   const pos = (arr: number[]) => (i < 0 ? -1 : arr[Math.min(i, arr.length - 1)] ?? -1)
+  // Takeaway from the recorded outcomes of both runs (known up front, independent of the clock).
+  const res = (r?: Replay | null) => (r ? `${r.result.success ? 'fixes it' : 'does not fix it'} with ${r.result.retries} failed attempt${r.result.retries === 1 ? '' : 's'}` : '')
+  const takeaway = ra.data && rb.data ? `On ${taskId} in ${runLabel(seed)}, ${phrase(a)} ${res(ra.data)}; ${phrase(b)} ${res(rb.data)}.` : null
 
   return (
     <div>
-      <PageHeader title="Compare" description="The same task and seed replayed side by side for two modes, on one clock." />
+      {!present && (
+        <PageHeader
+          title="Compare"
+          description="The same task, played back side by side for two versions of the agent, on one clock."
+          help={[
+            'Two versions of the agent working on the same task in the same run, played back together.',
+            '“by check” lines both up at every check, so you can count how many fix attempts each one needs; “by step” moves both one step at a time.',
+            'Each side shows the lessons it reused (green) or blocked (red) and every fix it tried.',
+            'Try the default: our agent vs. the version without the safety check on a trap task.',
+          ]}
+        />
+      )}
       <Card className="mb-4 gap-3 py-4">
         <CardContent className="flex flex-wrap items-end gap-3 px-4">
           <Field label="Task" className="w-full sm:w-64">
@@ -155,32 +176,33 @@ export default function Compare() {
               options={(tasks.data?.tasks ?? []).map((t) => ({ value: t.id, label: `${t.id} · ${SPLIT_INFO[t.split]?.label} · ${t.title.replace(/\s*\(.*\)$/, '')}` }))}
             />
           </Field>
-          <Field label="Mode A" className="w-44">
+          <Field label="Version A" className="w-64 max-w-full">
             <ModePicker value={a} onChange={(m) => set({ a: m })} modes={modeList} ariaLabel="Mode A" />
           </Field>
           <Button variant="ghost" size="icon" onClick={() => set({ a: b, b: a })} aria-label="Swap modes" className="mb-0.5">
             <ArrowLeftRight />
           </Button>
-          <Field label="Mode B" className="w-44">
+          <Field label="Version B" className="w-64 max-w-full">
             <ModePicker value={b} onChange={(m) => set({ b: m })} modes={modeList} ariaLabel="Mode B" />
           </Field>
-          <Field label="Seed" className="w-28">
-            <Picker value={seed} onChange={(s) => set({ seed: s })} options={seeds.map((s) => ({ value: s, label: `seed ${s}` }))} ariaLabel="Seed" />
+          <Field label={<Term k="seed">Run</Term>} className="w-28">
+            <Picker value={seed} onChange={(s) => set({ seed: s })} options={seeds.map((s) => ({ value: s, label: runLabel(s) }))} ariaLabel="Run" />
           </Field>
-          <Field label="Sync">
+          <Field label="Keep in step">
             <Segmented value={sync} onChange={(v) => set({ sync: v })} ariaLabel="Sync" options={[{ value: 'check', label: 'by check' }, { value: 'step', label: 'by step' }]} />
           </Field>
         </CardContent>
       </Card>
       {task && (
-        <div className="mb-3 flex flex-wrap items-center gap-2 text-sm">
+        <div className="mb-2 flex flex-wrap items-center gap-2 text-sm">
           <code className="font-semibold">{task.id}</code>
           <span>{task.title}</span>
           <Badge variant="secondary">{SPLIT_INFO[task.split]?.label}</Badge>
           <Badge variant="outline">{FAMILY_LABEL[task.family] ?? task.family}</Badge>
         </div>
       )}
-      <div className={cn('sticky top-[88px] z-10 mb-4 rounded-xl border bg-background/90 px-3 py-2 backdrop-blur md:top-2')}>
+      {takeaway && <Takeaway className="mb-3">{takeaway}</Takeaway>}
+      <div className={cn('sticky top-[88px] z-10 mb-4 rounded-xl border bg-background/90 px-3 py-2 backdrop-blur md:top-2', present && 'top-2')}>
         <ReplayControls player={player} total={ia.length} />
       </div>
       {ra.error || rb.error ? (
@@ -189,8 +211,8 @@ export default function Compare() {
         <Loading label="Loading both replays…" />
       ) : (
         <div className="grid gap-4 lg:grid-cols-2">
-          <Side mode={a} replay={ra.data} index={pos(ia)} />
-          <Side mode={b} replay={rb.data} index={pos(ib)} />
+          <Side mode={a} replay={ra.data} index={pos(ia)} big={present} />
+          <Side mode={b} replay={rb.data} index={pos(ib)} big={present} />
         </div>
       )}
     </div>

@@ -1,8 +1,24 @@
 import { AnimatePresence, motion } from 'framer-motion'
-import { BarChart3, Columns2, Database, LayoutDashboard, Monitor, Moon, PlayCircle, Sun } from 'lucide-react'
+import {
+  BarChart3,
+  BookOpenText,
+  Columns2,
+  Database,
+  LayoutDashboard,
+  Monitor,
+  Moon,
+  PlayCircle,
+  Presentation,
+  Sparkles,
+  Sun,
+  X,
+} from 'lucide-react'
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
+import { HelpButton } from '@/components/help'
+import { Intro, useIntro } from '@/components/Intro'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { usePresent } from '@/lib/present'
 import { useTheme } from '@/lib/theme'
 import { cn } from '@/lib/utils'
 
@@ -12,6 +28,7 @@ const NAV = [
   { to: '/compare', label: 'Compare', icon: Columns2 },
   { to: '/memory', label: 'Memory', icon: Database },
   { to: '/results', label: 'Results', icon: BarChart3 },
+  { to: '/glossary', label: 'Glossary', icon: BookOpenText },
 ]
 
 function ThemeToggle() {
@@ -30,6 +47,15 @@ function ThemeToggle() {
   )
 }
 
+export function PresentToggle({ className, label = true }: { className?: string; label?: boolean }) {
+  const { present, setPresent } = usePresent()
+  return (
+    <Button variant={present ? 'default' : 'outline'} size="sm" className={className} onClick={() => setPresent(!present)} aria-pressed={present}>
+      <Presentation /> {label && (present ? 'Exit presentation' : 'Presentation mode')}
+    </Button>
+  )
+}
+
 function Brand() {
   return (
     <div className="flex items-center gap-2">
@@ -41,7 +67,7 @@ function Brand() {
       </div>
       <div className="leading-tight">
         <div className="text-sm font-semibold">Failure-Aware Agent</div>
-        <div className="text-[11px] text-muted-foreground">self-learning setup agent</div>
+        <div className="text-[11px] text-muted-foreground">fixes broken project setups</div>
       </div>
     </div>
   )
@@ -49,89 +75,132 @@ function Brand() {
 
 export function Layout() {
   const loc = useLocation()
+  const { present, setPresent } = usePresent()
+  const intro = useIntro()
   return (
-    <div className="min-h-dvh bg-background">
-      {/* desktop sidebar */}
-      <aside className="fixed inset-y-0 left-0 z-20 hidden w-56 flex-col border-r bg-sidebar px-3 py-4 md:flex">
-        <Brand />
-        <nav className="mt-6 space-y-0.5" aria-label="Main">
-          {NAV.map(({ to, label, icon: Icon }) => (
-            <NavLink
-              key={to}
-              to={to}
-              end={to === '/'}
-              className={({ isActive }) =>
-                cn(
-                  'relative flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm transition-colors hover:bg-sidebar-accent',
-                  isActive ? 'font-medium text-foreground' : 'text-muted-foreground',
-                )
-              }
-            >
-              {({ isActive }) => (
-                <>
-                  {isActive && (
-                    <motion.span layoutId="nav-pill" className="absolute inset-0 rounded-lg bg-sidebar-accent" transition={{ type: 'spring', stiffness: 500, damping: 35 }} />
-                  )}
-                  <Icon className="relative size-4" aria-hidden />
-                  <span className="relative">{label}</span>
-                </>
-              )}
-            </NavLink>
-          ))}
-        </nav>
-        <div className="mt-auto flex items-center justify-between px-1">
-          <span className="text-[11px] text-muted-foreground">results/main</span>
-          <ThemeToggle />
-        </div>
-      </aside>
-      {/* mobile top bar */}
-      <header className="sticky top-0 z-20 border-b bg-background/85 backdrop-blur md:hidden">
-        <div className="flex items-center justify-between px-4 py-2.5">
+    <div className="flex min-h-dvh bg-background">
+      {/* Desktop sidebar: sticky and full height in a flex row, so it never moves with long pages. */}
+      {!present && (
+        <div className="hidden w-56 shrink-0 border-r bg-sidebar md:block">
+        <aside className="sticky top-0 z-20 flex h-dvh flex-col overflow-y-auto px-3 py-4">
           <Brand />
-          <ThemeToggle />
+          <nav className="mt-6 space-y-0.5" aria-label="Main">
+            {NAV.map(({ to, label, icon: Icon }) => (
+              <NavLink
+                key={to}
+                to={to}
+                end={to === '/'}
+                className={({ isActive }) =>
+                  cn(
+                    'relative flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm transition-colors hover:bg-sidebar-accent',
+                    isActive ? 'font-medium text-foreground' : 'text-muted-foreground',
+                  )
+                }
+              >
+                {({ isActive }) => (
+                  <>
+                    {isActive && (
+                      <motion.span layoutId="nav-pill" className="absolute inset-0 rounded-lg bg-sidebar-accent" transition={{ type: 'spring', stiffness: 500, damping: 35 }} />
+                    )}
+                    <Icon className="relative size-4" aria-hidden />
+                    <span className="relative">{label}</span>
+                  </>
+                )}
+              </NavLink>
+            ))}
+          </nav>
+          <div className="mt-6 space-y-1.5">
+            <PresentToggle className="w-full justify-start" />
+            <Button variant="ghost" size="sm" className="w-full justify-start text-muted-foreground" onClick={intro.show}>
+              <Sparkles /> Show the intro again
+            </Button>
+          </div>
+          <div className="mt-auto flex items-center justify-between px-1 pt-4">
+            <span className="text-[11px] text-muted-foreground">data: results/main</span>
+            <ThemeToggle />
+          </div>
+        </aside>
         </div>
-        <nav className="flex gap-1 overflow-x-auto px-3 pb-2" aria-label="Main">
-          {NAV.map(({ to, label, icon: Icon }) => (
-            <NavLink
-              key={to}
-              to={to}
-              end={to === '/'}
-              className={({ isActive }) =>
-                cn('flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1 text-xs', isActive ? 'border-foreground bg-foreground text-background' : 'text-muted-foreground')
-              }
+      )}
+      <div className="min-w-0 flex-1">
+        {/* mobile top bar */}
+        {!present && (
+          <header className="sticky top-0 z-20 border-b bg-background/85 backdrop-blur md:hidden">
+            <div className="flex items-center justify-between gap-2 px-4 py-2.5">
+              <Brand />
+              <div className="flex items-center">
+                <Button variant="ghost" size="icon" onClick={() => setPresent(true)} aria-label="Presentation mode">
+                  <Presentation />
+                </Button>
+                <ThemeToggle />
+              </div>
+            </div>
+            <nav className="flex gap-1 overflow-x-auto px-3 pb-2" aria-label="Main">
+              {NAV.map(({ to, label, icon: Icon }) => (
+                <NavLink
+                  key={to}
+                  to={to}
+                  end={to === '/'}
+                  className={({ isActive }) =>
+                    cn('flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1 text-xs', isActive ? 'border-foreground bg-foreground text-background' : 'text-muted-foreground')
+                  }
+                >
+                  <Icon className="size-3.5" aria-hidden />
+                  {label}
+                </NavLink>
+              ))}
+            </nav>
+          </header>
+        )}
+        {present && (
+          <div className="fixed right-3 top-3 z-40 flex gap-1.5">
+            <ThemeToggle />
+            <Button size="sm" variant="secondary" onClick={() => setPresent(false)} aria-label="Exit presentation mode">
+              <X /> Exit presentation (Esc)
+            </Button>
+          </div>
+        )}
+        <main>
+          <AnimatePresence mode="wait">
+            <motion.div
+              key={loc.pathname}
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -4 }}
+              transition={{ duration: 0.18 }}
+              className={cn('mx-auto px-4 py-6 md:px-8', present ? 'max-w-[1700px] pt-14' : 'max-w-[1400px]')}
             >
-              <Icon className="size-3.5" aria-hidden />
-              {label}
-            </NavLink>
-          ))}
-        </nav>
-      </header>
-      <main className="md:pl-56">
-        <AnimatePresence mode="wait">
-          <motion.div
-            key={loc.pathname}
-            initial={{ opacity: 0, y: 8 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -4 }}
-            transition={{ duration: 0.18 }}
-            className="mx-auto max-w-[1400px] px-4 py-6 md:px-8"
-          >
-            <Outlet />
-          </motion.div>
-        </AnimatePresence>
-      </main>
+              <Outlet />
+            </motion.div>
+          </AnimatePresence>
+        </main>
+      </div>
+      <Intro open={intro.open} onClose={intro.close} />
     </div>
   )
 }
 
-export function PageHeader({ title, description, children }: { title: string; description?: string; children?: React.ReactNode }) {
+export function PageHeader({
+  title,
+  description,
+  children,
+  help,
+}: {
+  title: string
+  description?: React.ReactNode
+  children?: React.ReactNode
+  help?: React.ReactNode[]
+}) {
   return (
     <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
-      <div>
+      <div className="min-w-0">
         <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
         {description && <p className="mt-1 max-w-3xl text-sm text-muted-foreground">{description}</p>}
       </div>
-      {children}
+      <div className="flex flex-wrap items-center gap-2">
+        {children}
+        {help && <HelpButton title={title} lines={help} />}
+      </div>
     </div>
   )
 }
@@ -149,3 +218,4 @@ export function Loading({ label = 'Loading…' }: { label?: string }) {
 export function ErrorNote({ error }: { error: string }) {
   return <div className="rounded-lg border border-[var(--status-critical)] px-4 py-3 text-sm">Could not load: {error}</div>
 }
+
