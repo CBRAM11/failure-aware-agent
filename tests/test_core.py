@@ -88,6 +88,26 @@ class TestMemory(unittest.TestCase):
             store.record_outcome(l.id, helped=False)
         self.assertFalse(l.retired)
 
+    def test_noctx_retrieves_the_lesson_full_blocks_on_a_trap(self):
+        # Lesson learned on t02 (tabula is a real, installable package); t08 is the trap where the
+        # same error comes from a local file named like the package. full blocks it, full_noctx does not.
+        idx = load_wheel_index(BENCH / "wheelhouse")
+        err = "AttributeError: module 'tabula' has no attribute 'load_csv'"
+        learned = extract_signature(err)
+        learned.context = compute_context(learned, BENCH / "repos" / "t02", idx)
+        trap = extract_signature(err)
+        trap.context = compute_context(trap, BENCH / "repos" / "t08", idx)
+        got = {}
+        for mode in ("full", "full_noctx"):
+            store = self._store(mode)
+            lesson = store.add_structured(learned, {"fix": "pin tabula<2 in requirements.txt"}, "t02")
+            rel, blocked = store.retrieve(trap, err, "")
+            got[mode] = ([l.id for l in rel], [l.id for l, _ in blocked], lesson.id)
+        rel, blocked, lid = got["full"]
+        self.assertEqual((rel, blocked), ([], [lid]))
+        rel, blocked, lid = got["full_noctx"]
+        self.assertEqual((rel, blocked), ([lid], []))
+
     def test_no_memory_mode_retrieves_nothing(self):
         store = self._store("none")
         self.assertEqual(store.retrieve(self._sig("KeyError: 'a'", False), "", ""), ([], []))

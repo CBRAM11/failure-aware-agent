@@ -33,7 +33,7 @@ from .sandbox import Sandbox
 from .signature import compute_context, extract_signature
 from .tools import ACT_TOOLS, READ_ONLY, describe, execute, schemas
 
-STRUCTURED_MODES = {"full", "full_nolifecycle", "full_nosig"}
+STRUCTURED_MODES = {"full", "full_nolifecycle", "full_nosig", "full_noctx"}
 DIAGNOSE_MODES = STRUCTURED_MODES  # "diagnose before retry" is part of our method
 
 

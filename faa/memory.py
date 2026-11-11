@@ -9,6 +9,8 @@ Memory modes (used as baselines in the experiment):
                    and a lifecycle (confidence goes up/down, bad lessons retire)
     full_nolifecycle - ablation: full, but confidence never changes and nothing retires
     full_nosig       - ablation: full lessons, but retrieved by text similarity, no context check
+    full_noctx       - ablation: full (signature retrieval, diagnosis, lifecycle), but the context
+                       check is off, so a matching lesson is never blocked
 """
 from __future__ import annotations
 
@@ -21,8 +23,8 @@ from pathlib import Path
 
 from .signature import Signature
 
-MODES = ["none", "reflexion", "success_only", "freetext", "full", "full_nolifecycle", "full_nosig"]
-CROSS_TASK_MODES = {"success_only", "freetext", "full", "full_nolifecycle", "full_nosig"}
+MODES = ["none", "reflexion", "success_only", "freetext", "full", "full_nolifecycle", "full_nosig", "full_noctx"]
+CROSS_TASK_MODES = {"success_only", "freetext", "full", "full_nolifecycle", "full_nosig", "full_noctx"}
 
 INITIAL_CONFIDENCE = 0.6
 HELP_BONUS = 0.15
@@ -118,7 +120,7 @@ class LessonStore:
             scored = [(text_similarity(error_text, l.text or l.render()), l) for l in self.active if l.kind == kind]
             return [l for s, l in sorted(scored, key=lambda x: -x[0])[:k] if s >= 0.1], []
 
-        # full / full_nolifecycle: signature match, then context check
+        # full / full_nolifecycle / full_noctx: signature match, then context check (off in full_noctx)
         relevant, blocked = [], []
         for l in self.active:
             if l.kind != "structured":
@@ -136,6 +138,8 @@ class LessonStore:
             if score < MIN_SCORE:
                 continue
             conflicts = [k for k, v in ls.context.items() if k in sig.context and sig.context[k] != v]
+            if self.mode == "full_noctx":
+                conflicts = []  # ablation: the context check is disabled, nothing is blocked
             (blocked if conflicts else relevant).append((score, l, conflicts))
         relevant.sort(key=lambda x: -x[0])
         return [l for _, l, _ in relevant[:k]], [(l, c) for _, l, c in blocked]

@@ -9,6 +9,8 @@ Prints
      agent (wrong lesson applied) vs. how often such lessons were blocked by the context check
   3. lesson confidence changes (helped / harmed / neutral / retired) and the final memory state
   4. cost per task (tokens, LLM calls, time, optional $)
+  5. paired comparison: full minus each other mode on the same (seed, task) pairs, with bootstrap CIs
+  6. first encounter vs. seen before: was a task of the same failure family earlier in that seed's order?
 mod_demo = the agent changed the demo file; code_fix = the task's net change edited Python code (e.g. a
 sys.path fix). Neither is treated as cheating: the expected-output check already requires the real results.
 Saves learning_curve.png, success_by_split.png, retries_by_split.png, trap_lessons.png.
@@ -176,6 +178,71 @@ def cost_summary(rows, price_in=None, price_out=None):
     print()
 
 
+# ------------------------------------------------------------------- 5. paired comparison
+def paired_comparison(rows, ref="full", n=5000, seed=0):
+    """ref minus each other mode on the (seed, task) pairs both modes completed. Pairs are resampled
+    together (5000 resamples, fixed seed), so the shared task difficulty cancels out of the CI."""
+    by = defaultdict(dict)
+    for r in rows:
+        by[r["mode"]][(r.get("seed", 0), r["task"])] = r
+    print(f"5. PAIRED COMPARISON: {ref} minus each mode, same seed and task (mean [95% bootstrap CI])")
+    if ref not in by:
+        print(f"(no '{ref}' rows)\n")
+        return {}
+    print(f"{'vs. mode':<18}{'pairs':>6}  {'d success':<24}{'d retries':<24}")
+    out = {}
+    for m in sorted(by):
+        if m == ref:
+            continue
+        keys = sorted(set(by[ref]) & set(by[m]))
+        if not keys:
+            continue
+        line = f"{m:<18}{len(keys):>6}  "
+        for k in ("success", "retries"):
+            d = [float(by[ref][x][k]) - float(by[m][x][k]) for x in keys
+                 if by[ref][x].get(k) is not None and by[m][x].get(k) is not None]
+            mu, (lo, hi) = mean(d), boot_ci(d, n=n, seed=seed)
+            out[(m, k)] = (mu, lo, hi)
+            line += f"{f'{mu:+.3f} [{lo:+.3f},{hi:+.3f}]':<24}"
+        print(line)
+    print()
+    return out
+
+
+# ---------------------------------------------------------- 6. first encounter vs. seen before
+def first_encounter(rows, all_rows, run_dir: Path):
+    """Per mode: success and retries on tasks whose failure family is new in that seed's order (first
+    encounter) vs. tasks where a task of the same family came earlier (seen before). The order comes
+    from order_<mode>_seed<k>.json (all tasks the run saw); without it, from the rows' 'order' field."""
+    seen = {}
+    for r in all_rows:
+        key = (r["mode"], r.get("seed", 0))
+        if key in seen:
+            continue
+        f = run_dir / f"order_{key[0]}_seed{key[1]}.json"
+        fam = {x["task"]: x["family"] for x in all_rows if (x["mode"], x.get("seed", 0)) == key}
+        if f.exists():
+            order = json.loads(f.read_text())["order"]
+            fam.update({t: v for t, v in task_families().items() if t in order})
+        else:
+            order = [x["task"] for x in sorted((x for x in all_rows if (x["mode"], x.get("seed", 0)) == key),
+                                               key=lambda x: x.get("order", 0))]
+        before, prev = {}, set()
+        for t in order:
+            before[t] = fam.get(t) in prev
+            prev.add(fam.get(t))
+        seen[key] = before
+    print("6. FIRST ENCOUNTER vs. SEEN BEFORE (a task of the same failure family came earlier in the seed's order)")
+    print(f"{'mode':<18}{'group':<13}{'n':>4}  {'success':<19}{'retries':<19}")
+    for m in sorted({r["mode"] for r in rows}):
+        for label, flag in (("first", False), ("seen_before", True)):
+            g = [r for r in rows if r["mode"] == m and seen[(m, r.get("seed", 0))].get(r["task"]) == flag]
+            if g:
+                print(f"{m:<18}{label:<13}{len(g):>4}  {fmt_ci([float(r['success']) for r in g]):<19}"
+                      f"{fmt_ci([r.get('retries') for r in g]):<19}")
+    print()
+
+
 # ----------------------------------------------------------------------------- figures
 def plot(rows, traps, run_dir: Path):
     try:
@@ -263,6 +330,8 @@ def main():
     traps = trap_analysis(rows, load_memories(run), task_families())
     lesson_summary(rows, load_memories(run))
     cost_summary(rows, args.price_in, args.price_out)
+    paired_comparison(rows)
+    first_encounter(rows, all_rows, run)
     plot(rows, traps, run)
 
 
