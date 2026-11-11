@@ -6,17 +6,39 @@ import { ModeName, Term } from '@/components/help'
 import { ErrorNote, Loading, PageHeader } from '@/components/Layout'
 import { OutcomeDotChart, PairedChart, err } from '@/components/resultCharts'
 import { useApi, type CI, type Stats } from '@/lib/api'
-import { MODE_NAME, MODE_SHORTNAME, SPLIT_INFO, fmt, fmtK, modeColor, pct, phrase, pts } from '@/lib/modes'
+import { MODE_KIND, MODE_NAME, MODE_SHORTNAME, SPLIT_INFO, capital, fmt, fmtK, modeColor, pct, phrase, pts } from '@/lib/modes'
 
 type Metric = 'success' | 'retries'
 const SPLITS = ['ALL', 'train', 'near', 'trap', 'far'] as const
 const ciText = (c?: CI | null, d = 2) => (c ? `${fmt(c.mean, d)} [${fmt(c.lo, d)}, ${fmt(c.hi, d)}]` : '–')
 const ciPct = (c?: CI | null) => (c ? `${pct(c.mean)} (${pct(c.lo)}–${pct(c.hi)})` : '–')
 const barRadius: [number, number, number, number] = [4, 4, 0, 0]
+const NO_MEMORY = new Set(['none', 'reflexion', 'diag_only'])
+
+/** Trap chart axis tick: versions without memory get a "no memory, nothing to block" note in their empty slot. */
+function TrapTick(props: { x?: number; y?: number; payload?: { value: string } }) {
+  const m = props.payload?.value ?? ''
+  const x = props.x ?? 0
+  const y = props.y ?? 0
+  return (
+    <g>
+      <ModeTick {...props} />
+      {NO_MEMORY.has(m) && (
+        <text x={x} y={y - 46} textAnchor="middle" fontSize={10} fill="var(--viz-muted)" data-nomem>
+          {['no memory,', 'nothing', 'to block'].map((l, k) => (
+            <tspan key={k} x={x} dy={k ? 12 : 0}>
+              {l}
+            </tspan>
+          ))}
+        </text>
+      )}
+    </g>
+  )
+}
 const name = (m: string) => MODE_SHORTNAME[m] ?? m
 const metricOptions = [
   { value: 'success' as const, label: 'Tasks fixed' },
-  { value: 'retries' as const, label: 'Fix attempts' },
+  { value: 'retries' as const, label: 'Failed checks' },
 ]
 
 export default function Results() {
@@ -62,24 +84,29 @@ export default function Results() {
   const our = splitWords ? 'our' : 'Our'
   const outcomeTakeaway =
     metric === 'success'
-      ? `${splitWords}${our} agent fixes ${pct(oc('full')?.mean)} of tasks and diagnosis-only ${pct(oc('diag_only')?.mean)}; just retrying fixes ${pct(oc('none')?.mean)}.`
-      : `${splitWords}${our} agent needs ${fmt(oc('full')?.mean)} failed fix attempts per task, diagnosis-only ${fmt(oc('diag_only')?.mean)}, just retrying ${fmt(oc('none')?.mean)}.`
+      ? `${splitWords}${our} agent and diagnosis-only fix ${pct(oc('full')?.mean)} and ${pct(oc('diag_only')?.mean)} of tasks; just retrying fixes ${pct(oc('none')?.mean)}.`
+      : `${splitWords}${our} agent has ${fmt(oc('full')?.mean)} failed checks per task, diagnosis-only ${fmt(oc('diag_only')?.mean)}, just retrying ${fmt(oc('none')?.mean)}.`
   const better = data.paired.filter((p) => (pairMetric === 'success' ? (p[pairMetric].lo ?? 0) > 0 : (p[pairMetric].hi ?? 0) < 0))
-  const tied = data.paired.filter((p) => !better.includes(p))
-  const pairedTakeaway = `On the same tasks, ${phrase(ref)} ${pairMetric === 'success' ? 'fixes clearly more than' : 'needs clearly fewer attempts than'} ${
-    better.length ? better.map((p) => phrase(p.mode)).join(', ') : 'no other version'
-  }${tied.length ? `; against ${tied.map((p) => phrase(p.mode)).join(', ')} the difference could be luck` : ''}.`
+  // One simple sentence: who the reference clearly beats; everything else could be luck.
+  const nBetter = better.length
+  const beatsSimpler = nBetter > 0 && better.every((p) => MODE_KIND[p.mode] === 'baseline')
+  const pairedTakeaway =
+    ref === 'full' && beatsSimpler
+      ? `Our agent beats the ${nBetter === 3 ? 'three ' : ''}simpler methods. Against diagnosis-only and the other one-part-removed versions, the difference could be luck.`
+      : nBetter
+        ? `${capital(phrase(ref))} clearly beats ${better.map((p) => phrase(p.mode)).join(', ')}; the other differences could be luck.`
+        : `${capital(phrase(ref))} is not clearly better than any other version.`
   const fs = (m: string, g: 'first' | 'seen_before') => data.first_seen.find((r) => r.mode === m && r.group === g)?.[fsMetric]?.mean
   const fsTakeaway =
     fsMetric === 'success'
-      ? `On tasks whose failure type came up before, our agent fixes ${pct(fs('full', 'seen_before'))} vs. ${pct(fs('diag_only', 'seen_before'))} for diagnosis-only; on first-time tasks ${pct(fs('full', 'first'))} vs. ${pct(fs('diag_only', 'first'))}.`
-      : `On tasks seen before, our agent needs ${fmt(fs('full', 'seen_before'))} failed attempts vs. ${fmt(fs('diag_only', 'seen_before'))} for diagnosis-only; on first-time tasks ${fmt(fs('full', 'first'))} vs. ${fmt(fs('diag_only', 'first'))}.`
+      ? `Memory does not help on repeated failure types here: ${pct(fs('full', 'seen_before'))} for our agent vs. ${pct(fs('diag_only', 'seen_before'))} for diagnosis-only.`
+      : `On repeated failure types, our agent has ${fmt(fs('full', 'seen_before'))} failed checks per task vs. ${fmt(fs('diag_only', 'seen_before'))} for diagnosis-only.`
   const trap = (m: string) => data.traps.find((t) => t.mode === m)
-  const trapTakeaway = `Our agent blocked the misleading lesson in ${pct(trap('full')?.blocked)} of trap tasks; with the safety check off, the wrong lesson was applied in ${pct(trap('full_noctx')?.wrong_applied)}, yet ${pct(trap('full_noctx')?.success)} were still fixed.`
+  const trapTakeaway = `Our agent blocked ${pct(trap('full')?.blocked)} of misleading lessons, but without the safety check it still fixed ${pct(trap('full_noctx')?.success)} of traps.`
   const cost = (m: string) => data.cost.find((c) => c.mode === m)
-  const costTakeaway = `Our agent uses about ${fmtK(cost('full')?.tokens.mean)} tokens per task (≈$${cost('full')?.usd_per_task.toFixed(4)}); diagnosis-only ${fmtK(cost('diag_only')?.tokens.mean)}, just retrying ${fmtK(cost('none')?.tokens.mean)}.`
+  const costTakeaway = `Diagnosis-only is the cheapest (${fmtK(cost('diag_only')?.tokens.mean)} tokens per task); our agent uses ${fmtK(cost('full')?.tokens.mean)}.`
   const lastRow = curve[curve.length - 1] ?? {}
-  const curveTakeaway = `After all ${lastRow.order ?? 32} tasks, our agent has fixed ${pct(lastRow.full)} and diagnosis-only ${pct(lastRow.diag_only)}, against ${pct(lastRow.none)} for just retrying.`
+  const curveTakeaway = `By the end, our agent and diagnosis-only are at ${pct(lastRow.full)}; just retrying is at ${pct(lastRow.none)}.`
 
   const legend = modes.map((m) => ({ key: m, label: name(m), color: modeColor(m) }))
   const toggle = (k: string) =>
@@ -89,7 +116,7 @@ export default function Results() {
       else n.add(k)
       return n
     })
-  const metricLabel = metric === 'success' ? 'Tasks fixed' : 'Fix attempts needed'
+  const metricLabel = metric === 'success' ? 'Tasks fixed' : 'Failed checks'
 
   return (
     <div>
@@ -111,7 +138,7 @@ export default function Results() {
       <div className="grid gap-4 xl:grid-cols-2">
         {/* 1. success / retries per mode: sorted dots with likely-range whiskers */}
         <ChartCard
-          title={<>{metric === 'success' ? <Term k="success">Tasks fixed</Term> : <Term k="retries">Fix attempts needed</Term>} per version</>}
+          title={<>{metric === 'success' ? <Term k="success">Tasks fixed</Term> : <Term k="retries">Failed checks</Term>} per version</>}
           takeaway={outcomeTakeaway}
           description={<>Average with its <Term k="ci">likely range</Term>{split === 'ALL' ? ', all tasks' : `, ${SPLIT_INFO[split].label} tasks only`}. Sorted best first.</>}
           controls={
@@ -213,7 +240,7 @@ export default function Results() {
             <ResponsiveContainer>
               <BarChart data={data.traps} margin={{ top: 16, right: 8, bottom: 4, left: -8 }} barGap={2} barCategoryGap="20%">
                 <CartesianGrid {...gridProps} />
-                <XAxis dataKey="mode" {...axisProps} interval={0} height={48} tick={<ModeTick />} />
+                <XAxis dataKey="mode" {...axisProps} interval={0} height={48} tick={<TrapTick />} />
                 <YAxis {...axisProps} domain={[0, 1]} tickFormatter={(v) => pct(v)} width={48} />
                 <Tooltip
                   cursor={{ fill: 'var(--muted)', opacity: 0.5 }}

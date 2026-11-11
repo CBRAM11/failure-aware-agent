@@ -23,9 +23,9 @@ export const GLOSSARY: Record<string, GlossaryEntry> = {
     plain: 'The share of tasks where the agent got the demo to print the expected results within its attempt limit. 0.94 means 94 of every 100 tasks.',
   },
   retries: {
-    label: 'Fix attempts needed',
-    term: 'retries (failed checks)',
-    plain: 'How many times the agent’s fix was checked and still failed before it worked (or it gave up). Fewer is better.',
+    label: 'Failed checks',
+    term: 'retries',
+    plain: 'How many times the fix had to be tried again: each failed check means the project still did not work and the agent tried another fix. Fewer is better.',
   },
   seed: {
     label: 'Run',
@@ -130,7 +130,7 @@ export const GLOSSARY: Record<string, GlossaryEntry> = {
   llm: {
     label: 'AI model',
     term: 'LLM (large language model)',
-    plain: 'The AI that reads the error and proposes the next step. This project used Llama models through the Groq service.',
+    plain: 'The AI that reads the error and proposes the next step. The experiment used gpt-oss-120b through the Groq service.',
   },
   sandbox: {
     label: 'Sandbox',
@@ -158,7 +158,7 @@ export const GLOSSARY: Record<string, GlossaryEntry> = {
     plain: 'Runs the real agent now and shows each step as it happens. Uses the AI service (costs tokens), unless you pick the offline scripted model.',
   },
   scripted: {
-    label: 'Scripted (offline)',
+    label: 'Practice mode (fake AI, no cost)',
     term: 'scripted fake LLM',
     plain: 'A rule-based stand-in for the AI, for testing without an API key. Its results are NOT real results.',
   },

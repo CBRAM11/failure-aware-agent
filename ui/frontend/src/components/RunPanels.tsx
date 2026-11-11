@@ -202,11 +202,11 @@ export function FixesPanel({ d, finalDiff }: { d: Derived; finalDiff?: string | 
   const last = d.attempts[d.attempts.length - 1]
   const takeaway = !d.attempts.length
     ? null
-    : `${d.attempts.length} fix attempt${d.attempts.length > 1 ? 's' : ''} checked so far; the last one ${last?.verdict === 'pass' ? 'worked' : 'still failed'}.`
+    : `${d.attempts.length} fix${d.attempts.length > 1 ? 'es' : ''} checked so far; the last one ${last?.verdict === 'pass' ? 'worked' : 'still failed'}.`
   return (
-    <Panel title={<Term k="retries">Fix attempts</Term>} icon={GitCompare} takeaway={takeaway} right={<Badge variant="outline" className="tabular">{d.attempts.length} checked</Badge>}>
+    <Panel title="Fixes tried" icon={GitCompare} takeaway={takeaway} right={<Badge variant="outline" className="tabular">{d.attempts.length} checked</Badge>}>
       {!d.attempts.length ? (
-        <p className="text-sm text-muted-foreground">No fix attempt checked yet.</p>
+        <p className="text-sm text-muted-foreground">No fix checked yet.</p>
       ) : (
         <div className="space-y-3">
           {d.attempts.map((a) => (
@@ -258,7 +258,7 @@ export function VerdictBanner({ d, result }: { d: Derived; result?: RunResult | 
           </span>
           <span className="text-sm">{d.passed ? 'Fixed: the demo prints the expected results.' : 'Not fixed: the agent ran out of attempts.'}</span>
           <span className="text-sm text-muted-foreground">
-            {d.failedChecks} failed <Term k="retries">fix attempt{d.failedChecks === 1 ? '' : 's'}</Term>
+            {d.failedChecks} <Term k="retries">failed check{d.failedChecks === 1 ? '' : 's'}</Term>
             {result?.tokens != null && <> · {fmtK(result.tokens)} <Term k="tokens">tokens</Term></>}
             {result?.llm_calls != null && ` · ${result.llm_calls} AI calls`}
             {result?.seconds != null && ` · ${result.seconds}s`}

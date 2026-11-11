@@ -60,6 +60,7 @@ export default function Overview() {
   const { data, error } = useApi<OverviewData>('/overview')
   const [node, setNode] = useState<NodeId>('diagnose')
   const [openFinding, setOpenFinding] = useState<number | null>(null)
+  const [baseline, setBaseline] = useState(false)
   if (error) return <ErrorNote error={error} />
   if (!data) return <Loading label="Computing results (bootstrap CIs)…" />
   const by = Object.fromEntries(data.modes.map((m) => [m.mode, m]))
@@ -70,7 +71,6 @@ export default function Overview() {
   const pDiag = data.paired_full?.diag_only
   const doc = NODE_DOCS[node]
   const paired = Object.values(data.paired_full ?? {}).map((p) => ({ mode: p.mode, ci: p.success }))
-  const sorted = [...data.modes].sort((a, b) => (b.success?.mean ?? 0) - (a.success?.mean ?? 0))
   const better = paired.filter((p) => (p.ci.lo ?? 0) > 0)
   return (
     <div>
@@ -79,11 +79,9 @@ export default function Overview() {
         description={
           <>
             <span className="font-medium text-foreground">
-              Working out the cause of an error before retrying is what drives the gain: it lifts the share of broken projects fixed from {pct(none?.success?.mean)} to{' '}
-              {pct(diag?.success?.mean ?? full?.success?.mean)}.
+              Finding the cause before retrying lifts the share of broken projects fixed from {pct(none?.success?.mean)} to {pct(diag?.success?.mean ?? full?.success?.mean)}.
             </span>{' '}
-            Memory and its <Term k="context">safety check</Term> are analysed as <Term k="ablation">versions with one part removed</Term>: on these tasks they add no further gain
-            once the agent diagnoses first. The agent is an AI program that repairs broken Python project setups and writes down lessons as it goes.
+            Memory and its <Term k="context">safety check</Term> are tested as <Term k="ablation">versions with one part removed</Term>.
           </>
         }
         help={[
@@ -108,7 +106,7 @@ export default function Overview() {
           label={<><Term k="success">Tasks fixed</Term>, our agent</>}
           accent="var(--mode-full)"
           value={pct(full?.success?.mean)}
-          sub={full?.success ? <><Term k="ci">likely range</Term> {pct(full.success.lo)}–{pct(full.success.hi)} · {fmt(full.retries?.mean)} <Term k="retries">failed attempts</Term>/task</> : undefined}
+          sub={full?.success ? <><Term k="ci">likely range</Term> {pct(full.success.lo)}–{pct(full.success.hi)} · {fmt(full.retries?.mean)} <Term k="retries">failed checks</Term>/task</> : undefined}
         />
         <Stat
           label="Tasks fixed, just retrying"
@@ -136,11 +134,25 @@ export default function Overview() {
         <Card className="gap-2">
           <CardHeader>
             <CardTitle>How the agent works</CardTitle>
-            <Takeaway className="mt-1">It checks the project, works out the cause, tries a fix, checks again, and saves a lesson when it succeeds.</Takeaway>
-            <CardDescription>Click a box to see what that step does. Dashed lines are the memory.</CardDescription>
+            <Takeaway className="mt-1">Check, find the cause, fix, check again, and save a lesson.</Takeaway>
+            <CardDescription className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span>Click a box to see what that step does. Dashed lines are the memory.</span>
+              <label className="ml-auto inline-flex cursor-pointer items-center gap-1.5 text-xs">
+                <input
+                  type="checkbox"
+                  checked={baseline}
+                  onChange={(e) => {
+                    setBaseline(e.target.checked)
+                    if (!e.target.checked && node === 'reflect') setNode('diagnose')
+                  }}
+                  className="size-3.5 accent-[var(--node-glow)]"
+                />
+                show baseline steps
+              </label>
+            </CardDescription>
           </CardHeader>
           <CardContent className="px-2 sm:px-4">
-            <AgentGraph selected={node} onSelect={setNode} active={node} className="h-[340px] sm:h-[400px]" />
+            <AgentGraph selected={node} onSelect={setNode} active={node} hideReflect={!baseline} className={baseline ? 'h-[340px] sm:h-[400px]' : 'h-[300px] sm:h-[330px]'} />
           </CardContent>
         </Card>
         <motion.div key={node} initial={{ opacity: 0, x: 8 }} animate={{ opacity: 1, x: 0 }}>
@@ -174,7 +186,7 @@ export default function Overview() {
             <CardHeader>
               <CardTitle>The versions that were tested</CardTitle>
               <Takeaway className="mt-1">
-                Our agent and diagnosis-only lead at {pct(full?.success?.mean)} and {pct(diag?.success?.mean)}; the simpler methods fix {pct(sorted[sorted.length - 1]?.success?.mean)}–{pct(sorted[sorted.length - 2]?.success?.mean)}.
+                Our agent and diagnosis-only fix the most tasks ({pct(full?.success?.mean)}); just retrying fixes {pct(none?.success?.mean)}.
               </Takeaway>
               <CardDescription>
                 All tasks and runs. <Term k="success">Tasks fixed</Term> with its <Term k="ci">likely range</Term>.
@@ -187,7 +199,7 @@ export default function Overview() {
                     <th className="py-2 pr-2 font-medium">Version</th>
                     <th className="py-2 pr-2 text-right font-medium">Tasks fixed</th>
                     <th className="py-2 pr-2 text-right font-medium">
-                      <Term k="retries">Fix attempts</Term>
+                      <Term k="retries">Failed checks</Term>
                     </th>
                     <th className="py-2 text-right font-medium">
                       <Term k="tokens">Tokens</Term>/task
@@ -223,7 +235,9 @@ export default function Overview() {
                 Our agent vs. each version, <Term k="paired">on the same tasks</Term>
               </CardTitle>
               <Takeaway className="mt-1">
-                On the same tasks our agent fixes clearly more than {better.length ? better.map((b) => phrase(b.mode)).join(', ') : 'no other version'}; against the versions with one part removed the difference could be luck.
+                {better.length && better.every((b) => MODE_KIND[b.mode] === 'baseline')
+                  ? `Our agent beats the ${better.length === 3 ? 'three ' : ''}simpler methods. Against diagnosis-only and the other one-part-removed versions, the difference could be luck.`
+                  : `Our agent clearly beats ${better.map((b) => phrase(b.mode)).join(', ') || 'no other version'}; the other differences could be luck.`}
               </Takeaway>
               <CardDescription>Difference in tasks fixed (percentage points) with its likely range. Right of the dashed line = our agent fixes more.</CardDescription>
             </CardHeader>
@@ -235,7 +249,7 @@ export default function Overview() {
         <Card>
           <CardHeader>
             <CardTitle>Key findings</CardTitle>
-            <Takeaway className="mt-1">Diagnosing first is what matters here; adding memory on top of it nets to zero.</Takeaway>
+            <Takeaway className="mt-1">Finding the cause first is what matters; memory adds nothing on top.</Takeaway>
             <CardDescription>From results/main/SUMMARY.md. Click a finding to read the evidence.</CardDescription>
           </CardHeader>
           <CardContent>

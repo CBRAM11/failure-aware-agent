@@ -134,6 +134,8 @@ export interface AgentGraphProps {
   onSelect?: (id: NodeId) => void
   compact?: boolean
   className?: string
+  /** Hide the Reflect node (used only by the reflexion baseline) and its edges. */
+  hideReflect?: boolean
 }
 
 export function AgentGraph({
@@ -147,11 +149,12 @@ export function AgentGraph({
   onSelect,
   compact,
   className,
+  hideReflect,
 }: AgentGraphProps) {
   const noMemory = mode ? NO_MEMORY_MODES.has(mode) : false
   const nodes = useMemo<Node<AgentNodeData>[]>(
     () =>
-      (Object.keys(POS) as NodeId[]).map((id) => {
+      (Object.keys(POS) as NodeId[]).filter((id) => !(hideReflect && id === 'reflect')).map((id) => {
         const dim = (id === 'reflect' && mode && mode !== 'reflexion') || (id === 'memory' && noMemory)
         const isActive = active === id || (id === 'memory' && memoryActive)
         return {
@@ -169,11 +172,11 @@ export function AgentGraph({
           },
         }
       }),
-    [mode, active, previous, visited, verdict, memoryActive, selected, compact, noMemory],
+    [mode, active, previous, visited, verdict, memoryActive, selected, compact, noMemory, hideReflect],
   )
   const edges = useMemo<Edge[]>(
     () =>
-      EDGES.map(([id, s, sh, t, th, label, dashed]) => {
+      EDGES.filter(([, s, , t]) => !(hideReflect && (s === 'reflect' || t === 'reflect'))).map(([id, s, sh, t, th, label, dashed]) => {
         const hot = previous === s && active === t
         const hotMem = memoryActive && (id === 'memory-diagnose' || id === 'learn-memory') && (active === t || active === s)
         const dim = (noMemory && (s === 'memory' || t === 'memory')) || (mode && mode !== 'reflexion' && (s === 'reflect' || t === 'reflect'))
@@ -198,7 +201,7 @@ export function AgentGraph({
           markerEnd: { type: MarkerType.ArrowClosed, color, width: 16, height: 16 },
         }
       }),
-    [active, previous, memoryActive, noMemory, mode, compact],
+    [active, previous, memoryActive, noMemory, mode, compact, hideReflect],
   )
   return (
     // On phones the graph keeps a readable minimum width and scrolls sideways inside its own box.

@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from 'framer-motion'
-import { AlertTriangle, BookOpen, ChevronLeft, ChevronRight, ListTree, Loader2, Play, Radio, Square, X, Zap } from 'lucide-react'
+import { AlertTriangle, BookOpen, ChevronLeft, ChevronRight, FlaskConical, ListTree, Loader2, Play, Radio, Square, X, Zap } from 'lucide-react'
 import { useEffect, useMemo, useRef } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { AgentGraph } from '@/components/AgentGraph'
@@ -85,7 +85,7 @@ export default function LiveRun() {
   const derived = useMemo(() => derive(steps, index), [steps, index])
   // Live: the node currently running comes from the stream (it may not have logged a step yet).
   const d =
-    source === 'live' && live.running && live.node && live.node !== derived.active
+    source === 'live' && live.running && !!live.job && live.node && live.node !== derived.active
       ? { ...derived, previous: derived.active, active: live.node }
       : derived
 
@@ -112,6 +112,8 @@ export default function LiveRun() {
   const seeds = modes.data?.modes.find((m) => m.mode === mode)?.seeds ?? [0]
   const allModes = ['full', 'diag_only', 'full_noctx', 'full_nolifecycle', 'full_nosig', 'success_only', 'freetext', 'reflexion', 'none']
   const result = source === 'replay' ? replay.data?.result : live.result
+  // "Stop" only while a run this page started (or attached to) is actually going.
+  const isRunning = source === 'live' && live.running && !!live.job && !live.result && !live.error
 
   const startLive = () =>
     live.start({
@@ -127,8 +129,8 @@ export default function LiveRun() {
       : 'The highlighted box is the step the agent is doing now.'
     : d.finished
       ? d.passed
-        ? `Fixed after ${d.failedChecks} failed fix attempt${d.failedChecks === 1 ? '' : 's'}.`
-        : `Not fixed: the agent gave up after ${d.failedChecks} failed fix attempts.`
+        ? `Fixed after ${d.failedChecks} failed check${d.failedChecks === 1 ? '' : 's'}.`
+        : `Not fixed: the agent gave up after ${d.failedChecks} failed checks.`
       : 'The highlighted box is the step the agent is doing now; the sentence below says what is happening.'
 
   return (
@@ -230,9 +232,9 @@ export default function LiveRun() {
                           onChange={(p) => set({ provider: p })}
                           ariaLabel="AI model"
                           options={[
-                            { value: 'groq', label: 'Groq' },
-                            { value: 'gemini', label: 'Gemini' },
-                            { value: 'scripted', label: 'Scripted (offline)' },
+                            { value: 'groq', label: 'Real AI (Groq, gpt-oss-120b)' },
+                            { value: 'gemini', label: 'Real AI (Gemini)' },
+                            { value: 'scripted', label: 'Practice mode (fake AI, no cost)' },
                           ]}
                         />
                       </Field>
@@ -252,18 +254,27 @@ export default function LiveRun() {
                       {memory === 'recorded' && !NO_MEMORY_MODES.has(mode)
                         ? `Starts with a copy of the lessons this version had at the end of ${runLabel(seed)}; the saved results are never changed.`
                         : 'Starts with no lessons.'}{' '}
-                      {provider === 'scripted' ? 'The scripted model is a rule-based stand-in: not real results.' : 'Uses the AI service (about 15–40K tokens per task).'}
+                      {provider !== 'scripted' && 'Uses the real AI service (about 15–40K tokens per task, a fraction of a cent).'}
                     </p>
-                    {live.running ? (
+                    {provider === 'scripted' && (
+                      <p className="flex items-start gap-2 rounded-md border border-[var(--status-warning)] bg-[color-mix(in_oklab,var(--status-warning)_12%,transparent)] px-2.5 py-2 text-xs" role="note" data-practice-note>
+                        <FlaskConical className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+                        <span>
+                          <span className="font-semibold">Practice mode:</span> a rule-based fake AI follows fixed rules instead of thinking. It is free and works offline, but
+                          its runs are <span className="font-semibold">not real results</span>.
+                        </span>
+                      </p>
+                    )}
+                    {isRunning ? (
                       <Button variant="destructive" className="w-full" onClick={live.stop}>
                         <Square /> Stop
                       </Button>
                     ) : (
                       <Button className="w-full" onClick={startLive}>
-                        <Zap /> Run {taskId} live
+                        <Zap /> Run live
                       </Button>
                     )}
-                    {live.busy && !live.running && (
+                    {live.busy && !isRunning && (
                       <Button variant="outline" className="w-full" onClick={() => live.attach(live.busy!)}>
                         Attach to running {live.busy.task} ({live.busy.mode})
                       </Button>
@@ -316,7 +327,7 @@ export default function LiveRun() {
                 <span className="ml-auto flex items-center gap-3 text-xs text-muted-foreground">
                   {present && <ModeName mode={mode} short />}
                   <span className="tabular">
-                    <Term k="retries">failed fix attempts</Term> <span className="text-base font-semibold text-foreground">{d.failedChecks}</span>
+                    <Term k="retries">failed checks</Term> <span className="text-base font-semibold text-foreground">{d.failedChecks}</span>
                   </span>
                   {source === 'live' && <span className="tabular">{fmtK(live.tokens)} tokens</span>}
                 </span>
@@ -336,6 +347,7 @@ export default function LiveRun() {
                 visited={d.visited}
                 verdict={d.verdict}
                 memoryActive={d.memoryActive}
+                hideReflect={mode !== 'reflexion'}
                 className={present ? 'h-[420px]' : 'h-[300px] sm:h-[380px]'}
               />
               <StepCaption d={d} big={present || !!story} />
@@ -347,16 +359,16 @@ export default function LiveRun() {
                 )
               ) : (
                 <div className="flex flex-wrap items-center gap-2 text-sm">
-                  {live.running && <Loader2 className="size-4 animate-spin" aria-hidden />}
+                  {isRunning && <Loader2 className="size-4 animate-spin" aria-hidden />}
                   <span className="text-muted-foreground">{live.status ?? 'Not started. Choose a task, version and AI model, then press Run.'}</span>
                   {live.error && (
                     <span className="flex items-center gap-1 text-[var(--status-critical)]">
                       <AlertTriangle className="size-4" aria-hidden /> {live.error}
                     </span>
                   )}
-                  {present && !live.running && (
+                  {present && !isRunning && (
                     <Button size="sm" onClick={startLive}>
-                      <Zap /> Run {taskId} live
+                      <Zap /> Run live
                     </Button>
                   )}
                 </div>

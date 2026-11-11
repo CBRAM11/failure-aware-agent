@@ -96,7 +96,7 @@ Needs Node.js (LTS) for the frontend; the script installs FastAPI/uvicorn into `
 first start.
 
 The UI is written for readers with no AI or programming background (a grader or classmate): plain-language
-labels everywhere with the technical term on hover (e.g. "Fix attempts needed" = retries, "Run 1/2/3" = seed,
+labels everywhere with the technical term on hover (e.g. "failed checks" = retries, "Run 1/2/3" = seed,
 "likely range" = 95% CI), friendly version names with the code name underneath, a one-sentence takeaway above
 every chart and panel, a "What am I looking at?" button on each screen, a Glossary page, and a skippable
 3-step intro on the first visit. Colors: our agent (`full`) is blue, `diag_only` orange, every other version a
@@ -105,7 +105,7 @@ shade of gray; green/red are used only for lesson status (reused or correctly bl
 | Screen | What it shows |
 |---|---|
 | **Overview** | The headline finding, headline numbers, the clickable agent diagram, the tested versions with the paired-difference chart, and collapsible key findings from `SUMMARY.md`. |
-| **Live Run** | Pick a task (cards by group) and a version. **Replay** steps through the recorded run; **Live** runs the real agent now (Server-Sent Events). The diagram animates, a plain-English caption explains every step, and panels show the error, lessons reused (green) or blocked (red, with the fact that differed), each fix attempt's diff, and pass/fail. **Guided story** plays t02 (a lesson is confirmed and saved), t06 (reused) and t24 (blocked on a trap) for our agent in Run 2 (in Run 1 our agent did not fix t06). **Build a new broken repo**: pick a failure type and a package from the fake package universe; the backend writes the repo, checks that it fails, applies a reference fix to record the expected output, saves it under `benchmark/custom/` (gitignored) and you run it live. These tasks are never part of the evaluation. |
+| **Live Run** | Pick a task (cards by group) and a version. **Replay** steps through the recorded run; **Live** runs the real agent now (Server-Sent Events); the AI model defaults to Groq (gpt-oss-120b, as in the experiment), and "Practice mode (fake AI, no cost)" uses the offline scripted stand-in, whose runs are not real results. The diagram animates, a plain-English caption explains every step, and panels show the error, lessons reused (green) or blocked (red, with the fact that differed), each fix attempt's diff, and pass/fail. **Guided story** plays t02 (a lesson is confirmed and saved), t06 (reused) and t24 (blocked on a trap) for our agent in Run 2 (in Run 1 our agent did not fix t06). **Build a new broken repo**: pick a failure type and a package from the fake package universe; the backend writes the repo, checks that it fails, applies a reference fix to record the expected output, saves it under `benchmark/custom/` (gitignored) and you run it live. These tasks are never part of the evaluation. |
 | **Compare** | The same task and run replayed side by side for two versions on one clock, synced by check or by step. |
 | **Memory Explorer** | Lesson cards per version and run, each lesson's trust score across the task order (lines colored by failure type, matching the filter chips), and every blocked-lesson event. |
 | **Results** | Sorted dot + likely-range chart of tasks fixed per version (per-group toggle), paired differences vs. any reference version, first time vs. seen before, trap outcomes, cost per task, and progress over the task list; every chart has a table view. |

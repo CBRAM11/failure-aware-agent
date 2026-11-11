@@ -72,7 +72,7 @@ export function OutcomeDotChart({ rows, metric, height = 320 }: { rows: { mode: 
                 <VizTooltip
                   title={MODE_NAME[p.mode] ?? p.mode}
                   rows={[
-                    { label: metric === 'success' ? 'tasks fixed' : 'fix attempts needed', value: metric === 'success' ? pct(p.mean) : fmt(p.mean), color: modeColor(p.mode) },
+                    { label: metric === 'success' ? 'tasks fixed' : 'failed checks', value: metric === 'success' ? pct(p.mean) : fmt(p.mean), color: modeColor(p.mode) },
                     { label: 'likely range (95% CI)', value: metric === 'success' ? `${pct(p.ci.lo)} – ${pct(p.ci.hi)}` : `${fmt(p.ci.lo)} – ${fmt(p.ci.hi)}` },
                     { label: 'task runs', value: p.n },
                   ]}
@@ -115,7 +115,7 @@ export function PairedChart({ rows, refMode, metric, height = 300 }: { rows: { m
                 <VizTooltip
                   title={`${MODE_NAME[refMode] ?? refMode} minus ${MODE_NAME[p.mode] ?? p.mode}`}
                   rows={[
-                    { label: metric === 'success' ? 'difference in tasks fixed' : 'difference in fix attempts', value: asPts(p.ci.mean), color: modeColor(p.mode) },
+                    { label: metric === 'success' ? 'difference in tasks fixed' : 'difference in failed checks', value: asPts(p.ci.mean), color: modeColor(p.mode) },
                     { label: 'likely range (95% CI)', value: `${asPts(p.ci.lo)} to ${asPts(p.ci.hi)}` },
                     { label: 'clearly different?', value: sig ? 'yes (range excludes 0)' : 'no (range includes 0)' },
                   ]}

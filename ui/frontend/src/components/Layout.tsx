@@ -81,7 +81,7 @@ export function Layout() {
     <div className="flex min-h-dvh bg-background">
       {/* Desktop sidebar: sticky and full height in a flex row, so it never moves with long pages. */}
       {!present && (
-        <div className="hidden w-56 shrink-0 border-r bg-sidebar md:block">
+        <div className="hidden min-h-dvh w-56 shrink-0 self-stretch border-r bg-sidebar md:block" data-sidebar-column>
         <aside className="sticky top-0 z-20 flex h-dvh flex-col overflow-y-auto px-3 py-4">
           <Brand />
           <nav className="mt-6 space-y-0.5" aria-label="Main">

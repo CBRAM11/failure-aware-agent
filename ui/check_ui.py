@@ -16,18 +16,19 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 PAGES = [
-    ("overview", "/", ["Failure-Aware Self-Learning Agent", "drives the gain", "How the agent works", "Key findings",
+    ("overview", "/", ["Failure-Aware Self-Learning Agent", "Finding the cause before retrying", "How the agent works", "Key findings",
                        "Our agent (diagnosis + memory)", "Diagnosis only, no memory", "on the same tasks"]),
     ("run", "/run?task=t24&mode=full&seed=0", ["t24", "Lessons from earlier tasks", "Lesson blocked",
                                                "this repo has a local file framekit.py", "PASS", "Build a new broken repo",
                                                "not part of the evaluation"]),
-    ("compare", "/compare?task=t24&a=full&b=full_noctx&seed=0", ["Our agent without the safety check", "failed attempts",
-                                                                "Fix attempts", "On t24 in Run 1"]),
+    ("compare", "/compare?task=t24&a=full&b=full_noctx&seed=0", ["Our agent without the safety check", "failed checks",
+                                                                "Fixes tried", "On t24 in Run 1"]),
     ("memory", "/memory?mode=full&seed=0", ["Trust score", "Blocked lessons", "Local file with the package",
                                             "Failure type"]),
     ("results", "/results", ["Tasks fixed per version", "Difference on the same tasks", "First time vs. seen before",
-                             "Trap tasks", "Cost per task", "Progress over the task list", "Just retries"]),
-    ("glossary", "/glossary", ["Glossary", "Fix attempts needed", "likely range", "version with one part removed",
+                             "Trap tasks", "Cost per task", "Progress over the task list", "Just retries",
+                             "no memory,", "beats the three simpler methods"]),
+    ("glossary", "/glossary", ["Glossary", "Failed checks", "likely range", "version with one part removed",
                                "Error type"]),
     ("story", "/run?story=3", ["Guided story", "part 3 of 3", "Refusing it when it does not fit", "Lesson blocked"]),
 ]
@@ -126,6 +127,40 @@ def main():
             missing.append("intro shown only once")
         report("first", "intro+help", missing, errors, False, failures)
 
+        # Live mode: "Run live" (never a Stop) before a run, Groq by default, practice-mode note when chosen.
+        page.goto(args.base + "/run?task=t24&mode=full&seed=0&source=live")
+        page.wait_for_load_state("networkidle")
+        missing = []
+        if page.get_by_role("button", name="Stop").count():
+            missing.append("no Stop before a run")
+        if not page.get_by_role("button", name="Run live").count():
+            missing.append("Run live button")
+        if "Real AI (Groq, gpt-oss-120b)" not in page.inner_text("body"):
+            missing.append("Groq default")
+        if page.locator("[data-practice-note]").count():
+            missing.append("practice note hidden for Groq")
+        page.goto(args.base + "/run?task=t24&mode=full&seed=0&source=live&provider=scripted")
+        page.wait_for_load_state("networkidle")
+        if not page.locator("[data-practice-note]").is_visible():
+            missing.append("practice note")
+        # Overview: Reflect node hidden until "show baseline steps"
+        page.goto(args.base + "/")
+        page.wait_for_load_state("networkidle")
+        if page.locator(".react-flow__node", has_text="Reflect").count():
+            missing.append("Reflect hidden by default")
+        page.get_by_label("show baseline steps").check()
+        page.wait_for_timeout(300)
+        if not page.locator(".react-flow__node", has_text="Reflect").count():
+            missing.append("Reflect shown by toggle")
+        # Sidebar column fills the whole (long) page
+        page.goto(args.base + "/results")
+        page.wait_for_load_state("networkidle")
+        page.wait_for_timeout(800)
+        h = page.evaluate("[document.querySelector('[data-sidebar-column]').getBoundingClientRect().height, document.documentElement.scrollHeight]")
+        if h[0] + 2 < h[1]:
+            missing.append(f"sidebar full height {h}")
+        report("checks", "live+graph", missing, errors, False, failures)
+
         # Presentation mode: no sidebar, big caption, autoplay.
         page.goto(args.base + "/run?story=1")
         page.wait_for_load_state("networkidle")
@@ -153,7 +188,7 @@ def main():
             page = ctx.new_page()
             page.goto(args.base + "/run?task=t24&mode=full&seed=0&source=live&provider=scripted&memory=recorded")
             page.wait_for_load_state("networkidle")
-            page.get_by_role("button", name="Run t24 live").click()
+            page.get_by_role("button", name="Run live").click()
             page.get_by_text("PASS", exact=True).wait_for(timeout=180_000)
             text = page.inner_text("body")
             ok = "check passed" in text and "Lesson reused" in text
@@ -174,7 +209,7 @@ def main():
             page.get_by_role("button", name="Build the broken repo").click()
             page.get_by_text("Must print:").wait_for(timeout=180_000)
             tid = page.url.split("task=")[1].split("&")[0]
-            page.get_by_role("button", name=f"Run {tid} live").click()
+            page.get_by_role("button", name="Run live").click()
             page.locator("text=/^(PASS|FAIL)$/").first.wait_for(timeout=240_000)
             text = page.inner_text("body")
             ok = "new task · not part of the evaluation" in text and not errors

@@ -53,7 +53,7 @@ export function TaskPicker({
                             'ml-auto size-2 rounded-full',
                             o.success ? 'bg-[var(--status-good)]' : 'bg-[var(--status-critical)]',
                           )}
-                          title={`${o.success ? 'fixed' : 'not fixed'} in the recorded run · ${o.retries} failed fix attempts`}
+                          title={`${o.success ? 'fixed' : 'not fixed'} in the recorded run · ${o.retries} failed checks`}
                           aria-label={o.success ? 'fixed' : 'not fixed'}
                         />
                       )}

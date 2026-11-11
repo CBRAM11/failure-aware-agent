@@ -68,7 +68,7 @@ function Side({ mode, replay, index, big }: { mode: string; replay: Replay | nul
           <div className="grid grid-cols-3 gap-2 text-center">
             <div className="rounded-lg border px-2 py-1.5">
               <div className="text-[11px] text-muted-foreground">
-                <Term k="retries">failed attempts</Term>
+                <Term k="retries">failed checks</Term>
               </div>
               <motion.div key={d.failedChecks} initial={{ scale: 1.3 }} animate={{ scale: 1 }} className="text-2xl font-semibold tabular">
                 {d.failedChecks}
@@ -102,7 +102,7 @@ function Side({ mode, replay, index, big }: { mode: string; replay: Replay | nul
               )}
             </div>
           </div>
-          <AgentGraph mode={mode} active={d.active} previous={d.previous} visited={d.visited} verdict={d.verdict} memoryActive={d.memoryActive} compact className="h-[240px] sm:h-[280px]" />
+          <AgentGraph mode={mode} active={d.active} previous={d.previous} visited={d.visited} verdict={d.verdict} memoryActive={d.memoryActive} hideReflect={mode !== 'reflexion'} compact className="h-[240px] sm:h-[280px]" />
           <StepCaption d={d} big={big} />
           <VerdictBanner d={d} result={replay?.result} />
           {done && replay?.result && (
@@ -149,7 +149,7 @@ export default function Compare() {
   const i = player.index
   const pos = (arr: number[]) => (i < 0 ? -1 : arr[Math.min(i, arr.length - 1)] ?? -1)
   // Takeaway from the recorded outcomes of both runs (known up front, independent of the clock).
-  const res = (r?: Replay | null) => (r ? `${r.result.success ? 'fixes it' : 'does not fix it'} with ${r.result.retries} failed attempt${r.result.retries === 1 ? '' : 's'}` : '')
+  const res = (r?: Replay | null) => (r ? `${r.result.success ? 'fixes it' : 'does not fix it'} with ${r.result.retries} failed check${r.result.retries === 1 ? '' : 's'}` : '')
   const takeaway = ra.data && rb.data ? `On ${taskId} in ${runLabel(seed)}, ${phrase(a)} ${res(ra.data)}; ${phrase(b)} ${res(rb.data)}.` : null
 
   return (
@@ -160,7 +160,7 @@ export default function Compare() {
           description="The same task, played back side by side for two versions of the agent, on one clock."
           help={[
             'Two versions of the agent working on the same task in the same run, played back together.',
-            '“by check” lines both up at every check, so you can count how many fix attempts each one needs; “by step” moves both one step at a time.',
+            '“by check” lines both up at every check, so you can count how many failed checks each one has; “by step” moves both one step at a time.',
             'Each side shows the lessons it reused (green) or blocked (red) and every fix it tried.',
             'Try the default: our agent vs. the version without the safety check on a trap task.',
           ]}
