@@ -60,6 +60,43 @@ class TestAgentLoop(unittest.TestCase):
         self.assertGreater(first["tokens"], -1)
         self.assertIn("rename tabula.py -> tabula_helpers.py", llm.learn_prompts[-1])
 
+    def test_diag_only_diagnoses_but_keeps_no_memory(self):
+        # diag_only = full's diagnose + act steps with no memory: it must diagnose every failed attempt,
+        # never call learn, store nothing and show no lessons, even on a task that full would learn from.
+        from faa.agent import run_task
+        from faa.llm import ScriptedLLM
+        from faa.memory import LessonStore
+        from faa.sandbox import Sandbox
+
+        class RecordingLLM(ScriptedLLM):
+            seen = []
+
+            def chat(self, messages, tools=None, purpose="act"):
+                self.seen.append((purpose, "\n".join(str(m.get("content", "")) for m in messages)))
+                return super().chat(messages, tools, purpose)
+
+        tasks = {t["id"]: t for t in json.loads((BENCH / "tasks.json").read_text())}
+        tmp = Path(tempfile.mkdtemp())
+        llm, store = RecordingLLM(), LessonStore(tmp / "mem.json", mode="diag_only")
+        results = []
+        for tid in ("t02", "t06"):                 # full learns on t02 and reuses it on t06
+            sb = Sandbox(BENCH / tasks[tid]["repo"], tmp / tid, BENCH / "wheelhouse")
+            try:
+                results.append(run_task(tasks[tid], sb, llm, store, verbose=False))
+            finally:
+                sb.cleanup()
+        self.assertTrue(all(r["success"] for r in results))
+        purposes = [p for p, _ in llm.seen]
+        self.assertIn("diagnose", purposes)
+        self.assertNotIn("learn", purposes)
+        self.assertEqual(store.lessons, [])
+        self.assertFalse(any(r["retrieved"] or r["blocked"] or r["stored"] for r in results))
+        self.assertTrue(all(r["diagnoses"] for r in results))
+        # The lesson blocks of the diagnose and act prompts never appear (the prompts' instructions may
+        # still mention lessons in general).
+        for marker in ("PAST LESSONS THAT MATCH", "LESSONS FROM PAST TASKS", "[lesson "):
+            self.assertFalse(any(marker in text for _, text in llm.seen), marker)
+
     def test_read_only_calls_have_their_own_cap(self):
         # The t08 failure mode seen with gpt-oss: lots of reading before the fix. Reads must not use
         # up the act step limit, extra reads past the cap are skipped, and the fix still happens.

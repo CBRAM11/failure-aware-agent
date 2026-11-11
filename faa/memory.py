@@ -11,6 +11,8 @@ Memory modes (used as baselines in the experiment):
     full_nosig       - ablation: full lessons, but retrieved by text similarity, no context check
     full_noctx       - ablation: full (signature retrieval, diagnosis, lifecycle), but the context
                        check is off, so a matching lesson is never blocked
+    diag_only        - ablation: full's diagnose and act steps, but no memory at all (nothing
+                       stored, nothing retrieved, no lessons in prompts)
 """
 from __future__ import annotations
 
@@ -23,7 +25,8 @@ from pathlib import Path
 
 from .signature import Signature
 
-MODES = ["none", "reflexion", "success_only", "freetext", "full", "full_nolifecycle", "full_nosig", "full_noctx"]
+MODES = ["none", "reflexion", "success_only", "freetext", "full", "full_nolifecycle", "full_nosig", "full_noctx",
+         "diag_only"]
 CROSS_TASK_MODES = {"success_only", "freetext", "full", "full_nolifecycle", "full_nosig", "full_noctx"}
 
 INITIAL_CONFIDENCE = 0.6

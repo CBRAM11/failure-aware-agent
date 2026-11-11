@@ -67,7 +67,7 @@ python run_experiment.py --llm scripted --modes full
 python run_experiment.py --llm gemini --modes full --tasks t01 t02 t06 t08
 
 # 3. The full experiment
-python run_experiment.py --llm gemini --modes none reflexion success_only freetext full full_nolifecycle full_nosig full_noctx --seeds 3 --run main
+python run_experiment.py --llm gemini --modes none reflexion success_only freetext full full_nolifecycle full_nosig full_noctx diag_only --seeds 3 --run main
 python analyze.py results/main            # tables with 95% bootstrap CIs, trap + lesson + cost summaries, figures
 
 # 4. A run stopped by a daily free-tier quota: continue it on another day
@@ -93,6 +93,7 @@ name is retired, set `FAA_MODEL` in `.env`.
 | `full_nolifecycle` | structured | yes | signature + context, confidence never changes |
 | `full_nosig` | structured | yes | text similarity, no context check |
 | `full_noctx` | structured | yes | signature, context check off (nothing blocked) |
+| `diag_only` | none | yes | – (diagnose step only, no memory) |
 
 ## Metrics
 
