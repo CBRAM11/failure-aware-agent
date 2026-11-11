@@ -81,6 +81,34 @@ what the agent learned.
 (`FAA_MIN_INTERVAL`) and backs off on rate limits, so it is slow but free. If a default model
 name is retired, set `FAA_MODEL` in `.env`.
 
+## Web UI
+
+A browser front end for the results and the agent (`ui/`): FastAPI backend + React/Vite/TypeScript/Tailwind/shadcn
+frontend. It only **reads** `results/` and calls existing functions (`analyze.py` statistics, `faa.agent.build_agent`
+for live runs); it never changes agent code or writes results.
+
+```powershell
+.\start_ui.ps1            # installs what is missing, builds the frontend, opens http://127.0.0.1:8000
+.\start_ui.ps1 -Dev       # frontend with hot reload on http://localhost:5173 (API proxied to :8000)
+```
+
+Needs Node.js (LTS) for the frontend; the script installs FastAPI/uvicorn into `.venv` and the npm packages on
+first start.
+
+| Screen | What it shows |
+|---|---|
+| **Overview** | Headline numbers, the mode table, the key findings from `SUMMARY.md`, and the clickable agent graph (verify, diagnose, act, tools, reflect, learn, memory) with an explanation of each node. |
+| **Live Run** | Pick a task (cards grouped by train / near / trap / far) and a mode. **Replay** (default) steps through the recorded run with speed control; **Live** runs the real agent on that task now and streams every node update (Server-Sent Events). The graph animates node by node; panels show the error and failure signature, retrieved lessons (green) and blocked lessons (red, with the repo fact that differed), each fix attempt's diff, and the final pass/fail. Live runs start from empty memory or a *copy* of a recorded memory file. |
+| **Compare** | The same task and seed replayed side by side for two modes on one clock, synced by step or by check, with retry counters. |
+| **Memory Explorer** | Lesson cards per mode and seed, each lesson's confidence across the task order, a failure-family filter, and every blocking event. |
+| **Results** | Interactive charts with tooltips and table views: success / retries per mode with 95% CIs (per-split toggle), paired differences vs. any reference mode, first encounter vs. seen before, trap outcomes, cost per task, and the learning curve. |
+
+Backend endpoints (`ui/backend/app.py`, all take `?run=<name>`, default `main`): `/api/tasks`, `/api/modes`,
+`/api/overview`, `/api/stats`, `/api/results/{mode}/{seed}`, `/api/orders`, `/api/memory/{mode}/{seed}`,
+`/api/replay/{mode}/{seed}/{task}`, `/api/summary`, and `POST /api/live` + `GET /api/live/{id}/stream` (SSE).
+Browser check of all screens (desktop and mobile, no console errors): `pip install playwright`, start the UI, then
+`python ui/check_ui.py [--live]` (uses the installed Edge or Chrome).
+
 ## Modes (baselines and ablations)
 
 | Mode | Cross-task memory | Diagnosis step | Retrieval |
@@ -115,7 +143,9 @@ changes and cost per task (`--price-in/--price-out` for $).
 faa/            agent code (signature, memory, sandbox, tools, llm, prompts, agent)
 benchmark/      package universe, task definitions, builder
 tests/          unit + end-to-end tests
-run_experiment.py, analyze.py
+ui/backend/     FastAPI backend of the web UI (read-only data, replay, live SSE)
+ui/frontend/    React + Vite + TypeScript frontend
+run_experiment.py, analyze.py, start_ui.ps1
 ```
 
 ## Roadmap

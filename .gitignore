@@ -10,3 +10,8 @@ benchmark/wheelhouse/
 benchmark/repos/
 benchmark/tasks.json
 .pytest_cache/
+
+# web UI (ui/): installed and built locally by start_ui.ps1
+ui/frontend/node_modules/
+ui/frontend/dist/
+*.tsbuildinfo
