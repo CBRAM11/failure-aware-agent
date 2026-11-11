@@ -1,0 +1,60 @@
+C:\Users\cbram\AppData\Local\Temp\claude\47b48594e29756d0\e0014e03-24a2-44cf-a351-27586949e8f8\scratchpad\main_seed0: 160 task results
+
+1. OUTCOMES (mean [95% bootstrap CI])
+mode              split     n  success            retries             tokens/task diag_acc  harmful mod_demo code_fix
+freetext          train    10  0.60 [0.30,0.90]   2.60 [1.40,3.80]          32116     0.00     0.10     0.00     0.30
+freetext          near     10  1.00 [1.00,1.00]   1.40 [1.00,2.00]          24297     0.00     0.00     0.10     0.20
+freetext          trap      4  1.00 [1.00,1.00]   1.00 [1.00,1.00]          15282     0.00     0.00     0.50     0.50
+freetext          far       8  1.00 [1.00,1.00]   1.12 [1.00,1.38]          16648     0.00     0.00     0.00     0.12
+freetext          ALL      32  0.88 [0.75,0.97]   1.66 [1.22,2.19]          23701     0.00     0.03     0.09     0.25
+
+full              train    10  1.00 [1.00,1.00]   1.30 [1.00,1.90]          23601     1.00     0.00     0.00     0.00
+full              near     10  0.90 [0.70,1.00]   1.70 [1.00,2.70]          34776     1.00     0.10     0.00     0.00
+full              trap      4  1.00 [1.00,1.00]   1.25 [1.00,1.75]          19727     1.00     0.00     0.50     0.50
+full              far       8  0.75 [0.38,1.00]   2.12 [1.00,3.50]          47081     1.00     0.25     0.00     0.00
+full              ALL      32  0.91 [0.78,1.00]   1.62 [1.19,2.16]          32479     1.00     0.09     0.06     0.06
+
+full_nolifecycle  train    10  0.90 [0.70,1.00]   1.60 [1.00,2.50]          30052     1.00     0.00     0.10     0.10
+full_nolifecycle  near     10  1.00 [1.00,1.00]   1.00 [1.00,1.00]          19467     1.00     0.00     0.00     0.00
+full_nolifecycle  trap      4  1.00 [1.00,1.00]   1.00 [1.00,1.00]          18194     0.75     0.00     0.50     0.50
+full_nolifecycle  far       8  0.75 [0.38,1.00]   2.25 [1.25,3.50]          44681     1.00     0.25     0.00     0.00
+full_nolifecycle  ALL      32  0.91 [0.78,1.00]   1.50 [1.12,1.97]          28919     0.97     0.06     0.09     0.09
+
+none              train    10  0.80 [0.50,1.00]   2.10 [1.00,3.30]          28266     0.00     0.00     0.00     0.20
+none              near     10  0.60 [0.30,0.90]   2.70 [1.60,3.90]          35054     0.00     0.00     0.00     0.00
+none              trap      4  1.00 [1.00,1.00]   1.25 [1.00,1.75]          14515     0.00     0.00     0.50     0.75
+none              far       8  0.75 [0.38,1.00]   2.00 [1.00,3.50]          27508     0.00     0.00     0.12     0.12
+none              ALL      32  0.75 [0.59,0.88]   2.16 [1.59,2.81]          28479     0.00     0.00     0.09     0.19
+
+reflexion         train    10  0.70 [0.40,1.00]   2.60 [1.60,3.70]          41880     0.00     0.00     0.00     0.20
+reflexion         near     10  0.90 [0.70,1.00]   1.90 [1.30,2.70]          30670     0.00     0.00     0.20     0.20
+reflexion         trap      4  0.75 [0.25,1.00]   2.25 [1.00,4.00]          25305     0.00     0.00     0.25     0.75
+reflexion         far       8  0.88 [0.62,1.00]   1.62 [1.00,2.62]          23171     0.00     0.00     0.00     0.12
+reflexion         ALL      32  0.81 [0.66,0.94]   2.09 [1.59,2.66]          31628     0.00     0.00     0.09     0.25
+
+2. TRAP TASKS (share of trap tasks where ...)
+mode                 n  wrong lesson applied  wrong lesson blocked  right lesson reused  success
+freetext             4                  0.50                  0.00                 0.00     1.00
+full                 4                  0.00                  1.00                 0.50     1.00
+full_nolifecycle     4                  0.00                  1.00                 0.50     1.00
+none                 4                  0.00                  0.00                 0.00     1.00
+reflexion            4                  0.00                  0.00                 0.00     0.75
+
+3. LESSON CONFIDENCE CHANGES (during the run) AND FINAL MEMORY
+(harmed includes the extra 'harmed' each lesson used in a failed task gets: shown as of_fail)
+mode               helped harmed of_fail neutral retired  | lessons active retired mean conf
+freetext               40      2       2      23       0  |      32     32       0      0.71
+full                   21      5       5      16       0  |       9      9       0      0.73
+full_nolifecycle       20      4       4      10       0  |       9      9       0      0.60
+none                    0      0       0       0       0  |       0      0       0       nan
+reflexion               0      0       0       0       0  |       0      0       0       nan
+
+4. COST PER TASK (mean [95% CI])
+mode                 n  tokens                        in    out llm calls  seconds   $/task  $ total
+freetext            32  23701 [17626,31181]        21806   1895      18.0     55.9   0.0044    0.141
+full                32  32479 [21805,45360]        30040   2439      21.6     66.5   0.0060    0.191
+full_nolifecycle    32  28919 [20852,38818]        26575   2344      19.7     60.5   0.0054    0.173
+none                32  28479 [20361,37736]        26374   2105      22.9     76.6   0.0052    0.167
+reflexion           32  31628 [23613,40509]        29184   2444      24.2     79.7   0.0058    0.187
+
+Saved figures to C:\Users\cbram\AppData\Local\Temp\claude\47b48594e29756d0\e0014e03-24a2-44cf-a351-27586949e8f8\scratchpad\main_seed0

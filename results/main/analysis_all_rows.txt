@@ -1,0 +1,92 @@
+results\main: 576 task results
+
+1. OUTCOMES (mean [95% bootstrap CI])
+mode              split     n  success            retries             tokens/task diag_acc  harmful mod_demo code_fix
+freetext          train    30  0.73 [0.57,0.87]   2.33 [1.73,2.93]          32054     0.00     0.10     0.00     0.20
+freetext          near     30  0.83 [0.70,0.97]   1.97 [1.43,2.57]          33916     0.00     0.10     0.07     0.20
+freetext          trap     12  1.00 [1.00,1.00]   1.50 [1.08,1.92]          21110     0.00     0.00     0.58     0.83
+freetext          far      24  0.88 [0.71,1.00]   1.58 [1.08,2.17]          25540     0.00     0.12     0.08     0.17
+freetext          ALL      96  0.83 [0.76,0.90]   1.93 [1.62,2.23]          29640     0.00     0.09     0.11     0.27
+
+full              train    30  1.00 [1.00,1.00]   1.27 [1.03,1.57]          22824     0.97     0.00     0.00     0.00
+full              near     30  0.93 [0.83,1.00]   1.47 [1.10,1.93]          29876     0.97     0.07     0.00     0.03
+full              trap     12  1.00 [1.00,1.00]   1.08 [1.00,1.25]          15625     1.00     0.00     0.50     0.50
+full              far      24  0.83 [0.67,0.96]   1.83 [1.33,2.46]          38118     0.96     0.17     0.00     0.00
+full              ALL      96  0.94 [0.89,0.98]   1.45 [1.24,1.68]          27951     0.97     0.06     0.06     0.07
+
+full_noctx        train    30  0.93 [0.83,1.00]   1.43 [1.13,1.83]          25400     0.97     0.03     0.03     0.07
+full_noctx        near     30  1.00 [1.00,1.00]   1.33 [1.10,1.63]          24276     1.00     0.00     0.00     0.03
+full_noctx        trap     12  1.00 [1.00,1.00]   1.08 [1.00,1.25]          15671     0.83     0.00     0.50     0.67
+full_noctx        far      24  0.79 [0.62,0.92]   1.92 [1.33,2.58]          36927     1.00     0.21     0.04     0.04
+full_noctx        ALL      96  0.93 [0.88,0.97]   1.48 [1.27,1.72]          26714     0.97     0.06     0.08     0.12
+
+full_nolifecycle  train    30  0.93 [0.83,1.00]   1.43 [1.10,1.83]          25177     0.97     0.03     0.03     0.03
+full_nolifecycle  near     30  0.93 [0.83,1.00]   1.30 [1.00,1.70]          25222     0.93     0.07     0.00     0.03
+full_nolifecycle  trap     12  1.00 [1.00,1.00]   1.08 [1.00,1.25]          18468     0.75     0.00     0.50     0.58
+full_nolifecycle  far      24  0.79 [0.62,0.92]   2.04 [1.46,2.71]          40250     1.00     0.25     0.00     0.00
+full_nolifecycle  ALL      96  0.91 [0.84,0.96]   1.50 [1.27,1.74]          28121     0.94     0.09     0.07     0.09
+
+none              train    30  0.73 [0.57,0.87]   2.33 [1.73,3.00]          31156     0.00     0.00     0.03     0.27
+none              near     30  0.83 [0.70,0.97]   2.20 [1.67,2.77]          32695     0.00     0.00     0.03     0.17
+none              trap     12  0.92 [0.75,1.00]   1.67 [1.08,2.33]          18728     0.00     0.00     0.42     0.83
+none              far      24  0.79 [0.62,0.96]   2.08 [1.46,2.79]          28765     0.00     0.00     0.04     0.12
+none              ALL      96  0.80 [0.72,0.88]   2.15 [1.84,2.48]          29486     0.00     0.00     0.08     0.27
+
+reflexion         train    30  0.77 [0.60,0.90]   2.40 [1.83,2.97]          35005     0.00     0.00     0.00     0.23
+reflexion         near     30  0.93 [0.83,1.00]   1.73 [1.33,2.20]          27037     0.00     0.00     0.13     0.23
+reflexion         trap     12  0.83 [0.58,1.00]   1.75 [1.00,2.67]          22225     0.00     0.00     0.33     0.75
+reflexion         far      24  0.79 [0.62,0.96]   2.12 [1.50,2.75]          28469     0.00     0.00     0.08     0.12
+reflexion         ALL      96  0.83 [0.76,0.91]   2.04 [1.76,2.34]          29283     0.00     0.00     0.10     0.27
+
+2. TRAP TASKS (share of trap tasks where ...)
+mode                 n  wrong lesson applied  wrong lesson blocked  right lesson reused  success
+freetext            12                  0.50                  0.00                 0.00     1.00
+full                12                  0.00                  1.00                 0.50     1.00
+full_noctx          12                  1.00                  0.00                 0.50     1.00
+full_nolifecycle    12                  0.00                  1.00                 0.50     1.00
+none                12                  0.00                  0.00                 0.00     0.92
+reflexion           12                  0.00                  0.00                 0.00     0.83
+
+3. LESSON CONFIDENCE CHANGES (during the run) AND FINAL MEMORY
+(harmed includes the extra 'harmed' each lesson used in a failed task gets: shown as of_fail)
+mode               helped harmed of_fail neutral retired  | lessons active retired mean conf
+freetext               92     29      29     108       4  |      97     93       4      0.66
+full                   64     10      10      36       0  |      27     27       0      0.78
+full_noctx             64     11      11      34       0  |      27     27       0      0.75
+full_nolifecycle       58     16      14      36       0  |      27     27       0      0.60
+none                    0      0       0       0       0  |       0      0       0       nan
+reflexion               0      0       0       0       0  |       0      0       0       nan
+
+4. COST PER TASK (mean [95% CI])
+mode                 n  tokens                        in    out llm calls  seconds   $/task  $ total
+freetext            96  29640 [24607,34816]        27402   2238      22.1     71.2   0.0055    0.523
+full                96  27951 [22548,33786]        25776   2175      19.0     56.9   0.0052    0.496
+full_noctx          96  26714 [21929,32242]        24452   2262      19.1     56.6   0.0050    0.482
+full_nolifecycle    96  28121 [22943,33641]        25860   2261      19.2     58.2   0.0052    0.503
+none                96  29486 [24576,34805]        27160   2326      23.3     79.3   0.0055    0.525
+reflexion           96  29283 [24676,34044]        27028   2255      22.7     74.2   0.0054    0.519
+
+5. PAIRED COMPARISON: full minus each mode, same seed and task (mean [95% bootstrap CI])
+vs. mode           pairs  d success               d retries               
+freetext              96  +0.104 [+0.021,+0.188]  -0.479 [-0.812,-0.146]  
+full_noctx            96  +0.010 [-0.031,+0.052]  -0.031 [-0.177,+0.125]  
+full_nolifecycle      96  +0.031 [-0.010,+0.073]  -0.052 [-0.198,+0.104]  
+none                  96  +0.135 [+0.062,+0.219]  -0.698 [-0.990,-0.406]  
+reflexion             96  +0.104 [+0.021,+0.188]  -0.594 [-0.896,-0.271]  
+
+6. FIRST ENCOUNTER vs. SEEN BEFORE (a task of the same failure family came earlier in the seed's order)
+mode              group           n  success            retries            
+freetext          first          24  0.79 [0.62,0.96]   2.21 [1.58,2.92]   
+freetext          seen_before    72  0.85 [0.76,0.92]   1.83 [1.50,2.18]   
+full              first          24  1.00 [1.00,1.00]   1.29 [1.04,1.62]   
+full              seen_before    72  0.92 [0.85,0.97]   1.50 [1.24,1.79]   
+full_noctx        first          24  0.96 [0.88,1.00]   1.25 [1.00,1.62]   
+full_noctx        seen_before    72  0.92 [0.85,0.97]   1.56 [1.32,1.85]   
+full_nolifecycle  first          24  0.96 [0.88,1.00]   1.38 [1.12,1.75]   
+full_nolifecycle  seen_before    72  0.89 [0.82,0.96]   1.54 [1.28,1.85]   
+none              first          24  0.75 [0.54,0.92]   2.25 [1.58,3.00]   
+none              seen_before    72  0.82 [0.72,0.90]   2.11 [1.78,2.50]   
+reflexion         first          24  0.75 [0.54,0.92]   2.33 [1.67,3.04]   
+reflexion         seen_before    72  0.86 [0.78,0.93]   1.94 [1.62,2.29]   
+
+Saved figures to results\main
