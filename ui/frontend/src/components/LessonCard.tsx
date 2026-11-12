@@ -61,7 +61,7 @@ export function LessonCard({ lesson, variant, compact, subject }: { lesson: Less
           {lesson.subject ? ` · '${lesson.subject}'` : ''}
         </p>
       )}
-      <p className={cn('mt-1.5 leading-snug', compact && 'line-clamp-3')}>{lesson.fix || lesson.text}</p>
+      <p className={cn('mt-1.5 break-words leading-snug', compact && 'line-clamp-3')}>{lesson.fix || lesson.text}</p>
       {!compact && lesson.not_when && (
         <p className="mt-1 text-xs text-muted-foreground">
           <span className="font-medium">Don’t use when:</span> {lesson.not_when}

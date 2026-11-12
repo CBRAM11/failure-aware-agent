@@ -31,6 +31,8 @@ PAGES = [
     ("glossary", "/glossary", ["Glossary", "Failed checks", "likely range", "version with one part removed",
                                "Error type"]),
     ("story", "/run?story=3", ["Guided story", "part 3 of 3", "Refusing it when it does not fit", "Lesson blocked"]),
+    ("story1", "/run?story=1", ["Guided story", "part 1 of 3", "Learning a lesson", "is the first",
+                                "chosen automatically from the recorded runs"]),
 ]
 # Runs before every page script (a statement, not a function): returning visitors skip the intro.
 SEEN_INTRO = "try { localStorage.setItem('faa-intro-seen', '1'); localStorage.setItem('faa-present', '0') } catch (e) {}"
@@ -82,7 +84,7 @@ def main():
                 errors = watch(page)
                 page.goto(args.base + path)
                 page.wait_for_load_state("networkidle")
-                if name in ("run", "compare", "story"):  # let the replay play to the end
+                if name in ("run", "compare", "story", "story1"):  # let the replay play to the end
                     page.get_by_role("button", name="Jump to end").first.click()
                 page.wait_for_timeout(1200)
                 text = page.inner_text("body").lower()  # some labels are uppercased by CSS

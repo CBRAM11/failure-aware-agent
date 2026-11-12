@@ -49,6 +49,22 @@ class TestUIBackend(unittest.TestCase):
         check = next(s for s in r["steps"] if s["node"] == "verify" and s.get("fix_attempt"))
         self.assertIn("diff", check)
 
+    def test_story_is_consistent_with_the_data(self):
+        st = self.c.get("/api/story").json()
+        rows = {r["task"]: r for r in __import__("analyze").load(MAIN)
+                if r.get("mode") == st["mode"] and r.get("seed") == st["seed"]}
+        learn, reuse, trap = rows[st["learn"]["task"]], rows[st["reuse"]["task"]], rows[st["trap"]["task"]]
+        # part 1: first of its family in this run's order, first diagnosis right, one lesson stored
+        self.assertFalse(any(r["family"] == learn["family"] and r["order"] < learn["order"] for r in rows.values()))
+        self.assertEqual(learn["diagnoses"][0], learn["family"])
+        self.assertEqual(set(learn["stored"]), {st["lesson"]})
+        # part 2 reuses it later; part 3 is a later trap that blocks it
+        self.assertEqual(reuse["family"], learn["family"])
+        self.assertIn(st["lesson"], reuse["retrieved"])
+        self.assertEqual(trap["split"], "trap")
+        self.assertIn(st["lesson"], trap["blocked"])
+        self.assertTrue(learn["order"] < reuse["order"] and learn["order"] < trap["order"])
+
 
 if __name__ == "__main__":
     unittest.main()

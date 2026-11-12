@@ -218,6 +218,19 @@ def task_context(task_id: str, message: str) -> dict:
     return sig.to_dict() | {"key": sig.key}
 
 
+def local_kind(repo: Path | None, subject: str) -> dict | None:
+    """What the local thing named like the subject is: {'kind': 'file'|'folder', 'path': ...} (for captions)."""
+    if not repo or not subject:
+        return None
+    name = subject.split(".")[0]
+    for p in sorted(Path(repo).rglob(f"{name}*")):
+        if p.is_file() and p.name == f"{name}.py":
+            return {"kind": "file", "path": str(p.relative_to(repo)).replace("\\", "/")}
+        if p.is_dir() and p.name == name:
+            return {"kind": "folder", "path": str(p.relative_to(repo)).replace("\\", "/") + "/"}
+    return None
+
+
 def conflicts(lesson_ctx: dict, task_ctx: dict) -> list[dict]:
     return [{"fact": k, "lesson": v, "task": task_ctx[k]} for k, v in (lesson_ctx or {}).items()
             if k in task_ctx and task_ctx[k] != v]
@@ -241,6 +254,8 @@ class StepBuilder:
     Used for replays (recorded events) and for live runs (events as they stream in)."""
 
     def __init__(self, mode: str, task_id: str, lesson_lookup=None, history_before: dict | None = None):
+        t = task_map().get(task_id)
+        self.repo = BENCH / t["repo"] if t else None  # for "local file or folder" details of blocked lessons
         self.mode = mode
         self.task_id = task_id
         self.lookup = lesson_lookup or (lambda lid: None)
@@ -266,6 +281,9 @@ class StepBuilder:
             v = lesson_view(l, self.before.get(lid))
             if blocked and self.first_signature:
                 v["conflicts"] = conflicts(v["context"], self.first_signature.get("context", {}))
+                for c in v["conflicts"]:
+                    if c["fact"] == "subject_is_local" and c["task"] is True:
+                        c["local"] = local_kind(self.repo, self.first_signature.get("subject", ""))
             out.append(v)
         return out
 
@@ -308,7 +326,15 @@ class StepBuilder:
             self._add("act", "skip", e[len("[act-skip] "):])
         elif e.startswith("[learn]"):
             m = re.match(r"\[learn\] stored lesson ([0-9a-f]+): ?(.*)", e, re.S)
-            self._add("learn", "stored", m.group(2) if m else e, lesson=m.group(1) if m else None)
+            text = m.group(2) if m else e
+            # The log keeps only ~100 characters of the lesson; show the full fix from memory when it is there.
+            full = (self.lookup(m.group(1)) or {}) if m else {}
+            full = full if isinstance(full, dict) else {}
+            if full.get("fix"):
+                text = full["fix"]
+            elif m and len(text) >= 99:
+                text = text.rstrip() + "…"
+            self._add("learn", "stored", text, lesson=m.group(1) if m else None)
         else:
             self._add("act", "note", e)
         return self.steps[n0:]
@@ -503,3 +529,47 @@ def overview(run: Run) -> dict:
             "total_tokens": sum(A.tokens(r) or 0 for r in run.rows),
             "total_usd": sum(c["usd_total"] for c in s["cost"]), "paired_full": paired,
             "has_summary": bool(text)}
+
+
+# ------------------------------------------------------------------------------ guided story
+def story(run: Run, mode: str = "full") -> dict | None:
+    """Pick a guided story from the recorded runs of `mode`, checked against the data:
+
+    1. learn: a task that is the FIRST of its failure family in that run's order, whose first diagnosis
+       matches the true family, that was fixed and stored exactly one lesson L;
+    2. reuse: the next later task of the same family that retrieved L and was fixed;
+    3. trap: a later trap task that blocked L (context check) and was fixed.
+    Runs are tried in order (Run 1 first) and, within a run, tasks in run order; the first full match wins.
+    """
+    for seed in run.seeds(mode):
+        rows = sorted((r for r in run.mode_rows(mode, seed) if r.get("order") is not None), key=lambda r: r["order"])
+        seen: set[str] = set()
+        for x in rows:
+            fam = x.get("family")
+            first, _ = fam not in seen, seen.add(fam)
+            stored = sorted(set(x.get("stored") or []))
+            if not (first and x.get("success") and len(stored) == 1
+                    and (x.get("diagnoses") or [None])[0] == fam):
+                continue
+            lesson = stored[0]
+            later = [y for y in rows if y["order"] > x["order"] and y.get("success")]
+            reuse = next((y for y in later if y.get("family") == fam and lesson in (y.get("retrieved") or [])), None)
+            trap = next((y for y in later if y.get("split") == "trap" and lesson in (y.get("blocked") or [])), None)
+            if not (reuse and trap):
+                continue
+            tm = task_map()
+            steps = replay(run, mode, seed, trap["task"])["steps"]
+            mem = next((s for s in steps if s["kind"] == "memory" and any(b["id"] == lesson for b in s.get("blocked", []))), None)
+            blocked = next((b for b in (mem or {}).get("blocked", []) if b["id"] == lesson), {})
+            info = lambda r: {"task": r["task"], "title": tm.get(r["task"], {}).get("title", ""),  # noqa: E731
+                              "family": r.get("family"), "order": r["order"], "retries": r.get("retries"),
+                              "split": r.get("split")}
+            return {
+                "mode": mode, "seed": seed, "lesson": lesson,
+                "lesson_fix": (run.memories.get((mode, seed), {}).get(lesson) or {}).get("fix", ""),
+                "learn": info(x) | {"diagnosis": (x.get("diagnoses") or [None])[0]},
+                "reuse": info(reuse),
+                "trap": info(trap) | {"conflicts": blocked.get("conflicts", []),
+                                      "subject": (steps[0].get("signature") or {}).get("subject", "")},
+            }
+    return None

@@ -117,6 +117,14 @@ def stats(run: str = "main", ref: str = "full", price_in: float = Query(0.15), p
     return ok(D.stats(_run(run), ref, price_in, price_out))
 
 
+@app.get("/api/story")
+def story(run: str = "main", mode: str = "full"):
+    st = D.story(_run(run), mode)
+    if st is None:
+        raise HTTPException(404, f"no run of {mode} fits the guided story")
+    return ok(st)
+
+
 @app.get("/api/graph")
 def graph():
     return ok({"help": D.NODE_HELP})

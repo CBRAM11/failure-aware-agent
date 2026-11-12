@@ -24,7 +24,7 @@ import { Slider } from '@/components/ui/slider'
 import { DiffView } from '@/components/DiffView'
 import { LessonCard } from '@/components/LessonCard'
 import type { Change, RunResult, Step } from '@/lib/api'
-import { blockReason, caption, plainError } from '@/lib/captions'
+import { blockReason, caption, clip, plainError } from '@/lib/captions'
 import type { Derived } from '@/lib/derive'
 import { NODE_DOCS, NO_MEMORY_MODES } from '@/lib/graph'
 import { FAMILY_LABEL, fmt, fmtK } from '@/lib/modes'
@@ -191,7 +191,7 @@ export function LessonsPanel({ d, mode }: { d: Derived; mode: string }) {
             <Brain className="size-3.5" aria-hidden /> <Term k="diagnosis">Diagnosis</Term>
             {d.diagnosis.category && <Badge variant="secondary">{FAMILY_LABEL[d.diagnosis.category] ?? d.diagnosis.category}</Badge>}
           </div>
-          <p className="mt-1 text-xs leading-snug">{d.diagnosis.text}</p>
+          <p className="mt-1 text-xs leading-snug">{clip(d.diagnosis.text, 400)}</p>
         </div>
       )}
     </Panel>
@@ -296,7 +296,7 @@ export function StepCaption({ d, big, className }: { d: Derived; big?: boolean; 
           animate={{ opacity: 1, y: 0 }}
           exit={{ opacity: 0, y: -4 }}
           transition={{ duration: 0.15 }}
-          className={cn('leading-snug', big ? 'text-lg font-medium' : 'text-sm')}
+          className={cn('min-w-0 break-words leading-snug', big ? 'text-lg font-medium' : 'text-sm')}
         >
           {text}
         </motion.p>
@@ -344,7 +344,7 @@ export function StepTimeline({ steps, index, onSeek, className, subject }: { ste
               aria-hidden
             />
             <span className="w-20 shrink-0 font-medium">{NODE_DOCS[s.node].title}</span>
-            <span className="min-w-0 flex-1 truncate">{caption(s, { subject })}</span>
+            <span className="min-w-0 flex-1 break-words leading-snug">{caption(s, { subject })}</span>
           </button>
         )
       })}

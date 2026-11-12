@@ -1,8 +1,19 @@
 // One plain-English sentence per replay step (presentation mode caption and the step list).
-import type { Lesson, Signature, Step } from './api'
+import type { Conflict, Lesson, Signature, Step } from './api'
 import { FAMILY_LABEL } from './modes'
 
 const q = (s?: string | null) => (s ? `‘${s}’` : 'it')
+
+/** Shorten at a word boundary (never mid-word). A text the agent's log already cut ("…") loses its partial last word. */
+export function clip(text: string, n = 140): string {
+  // Code blocks are replaced by a short marker and runs of whitespace collapse, so captions stay one line of prose.
+  let t = (text || '').replace(/```[\s\S]*?(```|$)/g, ' (code) ').replace(/\s+/g, ' ').trim()
+  if (t.endsWith('…')) t = t.slice(0, -1).replace(/\s+\S*$/, '') + '…'
+  if (t.length <= n) return t
+  const cut = t.slice(0, n + 1)
+  const sp = cut.lastIndexOf(' ')
+  return (sp > n * 0.6 ? cut.slice(0, sp) : t.slice(0, n)).replace(/[\s,;:.\-–]+$/, '') + '…'
+}
 
 /** The error in plain words, from the error text and its signature. */
 export function plainError(text: string, sig?: Signature | null): string {
@@ -24,8 +35,13 @@ export function plainError(text: string, sig?: Signature | null): string {
   return 'the demo did not run'
 }
 
-const FACT_TEXT: Record<string, (v: unknown, s: string) => string> = {
-  subject_is_local: (v, s) => (v ? `this repo has a local file ${s}.py` : `in this repo ${s} is not a local file`),
+const FACT_TEXT: Record<string, (v: unknown, s: string, c?: Conflict) => string> = {
+  subject_is_local: (v, s, c) =>
+    v
+      ? c?.local?.kind === 'folder'
+        ? `this repo has a local folder ${c.local.path}`
+        : `this repo has a local file ${c?.local?.path ?? `${s}.py`}`
+      : `in this repo ${s} is not a local file or folder`,
   subject_is_installable: (v, s) => (v ? `${s} is a real installable package here` : `${s} is not an installable package here`),
   example_file_exists: (v) => (v ? 'this repo has an example file to copy' : 'this repo has no example file to copy'),
 }
@@ -35,7 +51,7 @@ export function blockReason(l: Lesson, subject?: string | null): string {
   const c = l.conflicts?.[0]
   const s = subject || l.subject || 'the package'
   if (!c) return 'this repo differs from the one the lesson came from'
-  return FACT_TEXT[c.fact]?.(c.task, s) ?? `${c.fact} is ${String(c.task)} here, not ${String(c.lesson)}`
+  return FACT_TEXT[c.fact]?.(c.task, s, c) ?? `${c.fact} is ${String(c.task)} here, not ${String(c.lesson)}`
 }
 
 function tool(call: string): string {
@@ -52,11 +68,11 @@ function tool(call: string): string {
   if (m) return `searches the package list for ${m[1]}`
   if (c.startsWith('list_files')) return 'lists the files in the repo'
   m = c.match(/^\$\s*(pip install.*)/)
-  if (m) return `installs packages (${m[1].slice(0, 60)})`
+  if (m) return `installs packages (${clip(m[1], 60)})`
   m = c.match(/^\$\s*(python\s+\S+\.py)/)
   if (m) return `runs ${m[1]} to see what happens`
-  if (c.startsWith('$')) return `runs a command: ${c.slice(1).trim().slice(0, 60)}`
-  return c.slice(0, 80)
+  if (c.startsWith('$')) return `runs a command: ${clip(c.slice(1), 70)}`
+  return clip(c, 90)
 }
 
 export function caption(step: Step | null, ctx: { subject?: string | null } = {}): string {
@@ -86,12 +102,12 @@ export function caption(step: Step | null, ctx: { subject?: string | null } = {}
     case 'skip':
       return 'Fix: a repeated or blocked step is skipped.'
     case 'stored':
-      return `Learn: a lesson is saved for next time: “${step.text.slice(0, 110)}${step.text.length > 110 ? '…' : ''}”`
+      return `Learn: a lesson is saved for next time: “${clip(step.text, 160)}”`
     case 'end':
       return /nothing to store/.test(step.text) ? 'Done. This version saves nothing for later tasks.' : 'Done. No new lesson was saved.'
     case 'reflect':
       return 'Reflects on what went wrong before trying again.'
     default:
-      return step.text.slice(0, 120)
+      return clip(step.text, 160)
   }
 }

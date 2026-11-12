@@ -36,6 +36,30 @@ export interface Conflict {
   fact: string
   lesson: unknown
   task: unknown
+  /** For subject_is_local: the local file or folder that hides the package. */
+  local?: { kind: 'file' | 'folder'; path: string } | null
+}
+
+export interface StoryPart {
+  task: string
+  title: string
+  family: string
+  order: number
+  retries: number
+  split: string
+  diagnosis?: string
+  conflicts?: Conflict[]
+  subject?: string
+}
+
+export interface Story {
+  mode: string
+  seed: number
+  lesson: string
+  lesson_fix: string
+  learn: StoryPart
+  reuse: StoryPart
+  trap: StoryPart
 }
 
 export interface Lesson {

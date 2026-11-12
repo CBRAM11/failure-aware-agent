@@ -133,6 +133,7 @@ def _drive(job: LiveJob, tmp: Path):
     graph = build_agent(sb, llm, store, verbose=False)
     lookup = lambda lid: asdict(store.get(lid)) if store.get(lid) else None  # noqa: E731
     builder = D.StepBuilder(job.mode, task["id"], lookup, {l.id: l.confidence for l in store.active})
+    builder.repo = sb.repo  # the sandbox copy (custom tasks are not in tasks.json)
     repo_start = sb.snapshot()
     n_events = n_changes = 0
     final: dict = {}

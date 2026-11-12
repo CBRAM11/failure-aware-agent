@@ -14,42 +14,51 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { useLive } from '@/hooks/useLive'
 import { usePlayer } from '@/hooks/usePlayer'
-import { useApi, type ModeInfo, type Replay, type RunResult, type Task } from '@/lib/api'
+import { useApi, type ModeInfo, type Replay, type RunResult, type Story, type Task } from '@/lib/api'
+import { blockReason, clip } from '@/lib/captions'
 import { derive } from '@/lib/derive'
 import { NO_MEMORY_MODES } from '@/lib/graph'
 import { FAMILY_LABEL, SPLIT_INFO, fmtK, runLabel } from '@/lib/modes'
 import { usePresent } from '@/lib/present'
 import { cn } from '@/lib/utils'
 
-// The guided story: three recorded replays of our agent in Run 2 (seed 1). In Run 2 the story is clean:
-// the "function removed" lesson is confirmed on t02, reused on t06 (fixed after one failed check) and
-// blocked on the trap t24. (In Run 1 our agent did not manage t06, so Run 2 tells the story.)
-const STORY_SEED = 1
-const STORY = [
-  {
-    task: 't02',
-    title: 'Learning a lesson',
-    text: 'The project breaks because the newest version of a package removed a function the demo uses. The agent works out the cause, pins the older version, and saves the lesson “pin a version that still has the function” (first written on t18 earlier in this run; here it is confirmed and gains trust).',
-  },
-  {
-    task: 't06',
-    title: 'Reusing it on a new project',
-    text: 'A different package, the same kind of failure. The agent finds the saved lesson in memory, applies it, and the project works after one failed check.',
-  },
-  {
-    task: 't24',
-    title: 'Refusing it when it does not fit',
-    text: 'The same error message again, but here a local file framekit.py hides the real package. The safety check sees that this project is different and blocks the old lesson; the agent reuses the right lesson instead and renames the file.',
-  },
-]
+// The guided story is chosen from the recorded data by the backend (/api/story, see ui/backend/data.py story()):
+// part 1 is a task that is the FIRST of its failure type in that run and whose first diagnosis was right; part 2 a
+// later task of the same type that reuses the lesson; part 3 a trap task in the same run that blocks that lesson.
+function storyParts(st: Story) {
+  const fam = (f: string) => (FAMILY_LABEL[f] ?? f).toLowerCase()
+  const why = st.trap.conflicts?.length ? blockReason({ id: st.lesson, conflicts: st.trap.conflicts }, st.trap.subject) : 'this project is different'
+  const tries = (n: number) => (n === 0 ? 'on the first check' : `after ${n} failed check${n === 1 ? '' : 's'}`)
+  return [
+    {
+      task: st.learn.task,
+      title: 'Learning a lesson',
+      text: `${st.learn.task} is the first “${fam(st.learn.family)}” task in this run, so memory has nothing to offer yet. The agent diagnoses the cause correctly, fixes it ${tries(st.learn.retries)}, and saves lesson ${st.lesson}: “${clip(st.lesson_fix, 120)}”`,
+    },
+    {
+      task: st.reuse.task,
+      title: 'Reusing it on a new project',
+      text: `Later in the same run, ${st.reuse.task} breaks the same way with a different package. The agent finds lesson ${st.lesson} in memory, reuses it, and the project works ${tries(st.reuse.retries)}.`,
+    },
+    {
+      task: st.trap.task,
+      title: 'Refusing it when it does not fit',
+      text: `${st.trap.task} is a trap: its error looks like a “${fam(st.learn.family)}” error, but ${why}. The safety check blocks lesson ${st.lesson}, and the agent fixes the real cause ${tries(st.trap.retries)}.`,
+    },
+  ]
+}
 
 export default function LiveRun() {
   const [params, setParams] = useSearchParams()
   const { present } = usePresent()
   const storyStep = Number(params.get('story') ?? 0) // 1..3 while the guided story runs
+  const storyData = useApi<Story>(storyStep ? '/story' : null)
+  const STORY = useMemo(() => (storyData.data ? storyParts(storyData.data) : []), [storyData.data])
+  const STORY_SEED = storyData.data?.seed ?? 0
   const story = storyStep >= 1 && storyStep <= STORY.length ? STORY[storyStep - 1] : null
+  const waitingStory = storyStep > 0 && !storyData.data && !storyData.error
   const taskId = story ? story.task : (params.get('task') ?? 't24')
-  const mode = story ? 'full' : (params.get('mode') ?? 'full')
+  const mode = story ? (storyData.data?.mode ?? 'full') : (params.get('mode') ?? 'full')
   const seed = story ? STORY_SEED : Number(params.get('seed') ?? 0)
   const isCustom = /^c\d+$/.test(taskId)
   const source = (isCustom ? 'live' : story ? 'replay' : (params.get('source') ?? 'replay')) as 'replay' | 'live'
@@ -68,7 +77,7 @@ export default function LiveRun() {
   const custom = useCustomTasks()
   const modes = useApi<{ modes: ModeInfo[] }>('/modes')
   const rows = useApi<{ rows: (RunResult & { task: string })[] }>(`/results/${mode}/${seed}`)
-  const replay = useApi<Replay>(source === 'replay' ? `/replay/${mode}/${seed}/${taskId}` : null)
+  const replay = useApi<Replay>(source === 'replay' && !waitingStory ? `/replay/${mode}/${seed}/${taskId}` : null)
   const live = useLive()
 
   const steps = source === 'replay' ? (replay.data?.steps ?? []) : live.steps
@@ -160,6 +169,7 @@ export default function LiveRun() {
       )}
 
       <AnimatePresence>
+        {storyStep > 0 && storyData.error && <ErrorNote error={`guided story: ${storyData.error}`} />}
         {story && (
           <motion.div initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}>
             <Card className="mb-4 gap-2 border-[var(--node-glow)] py-4">
@@ -171,10 +181,10 @@ export default function LiveRun() {
                 </div>
                 <div className="min-w-0 flex-1 basis-80">
                   <div className="text-xs text-muted-foreground">
-                    Guided story · part {storyStep} of {STORY.length} · our agent, {runLabel(STORY_SEED)} · task {story.task}
+                    Guided story · part {storyStep} of {STORY.length} · our agent, {runLabel(STORY_SEED)} · task {story.task} (chosen automatically from the recorded runs)
                   </div>
                   <div className={cn('font-semibold', present ? 'text-2xl' : 'text-lg')}>{story.title}</div>
-                  <p className={cn('mt-1 leading-snug', present ? 'text-base' : 'text-sm')}>{story.text}</p>
+                  <p className={cn('mt-1 break-words leading-snug', present ? 'text-base' : 'text-sm')}>{story.text}</p>
                 </div>
                 <div className="flex gap-1.5">
                   <Button variant="outline" size="sm" disabled={storyStep <= 1} onClick={() => set({ story: storyStep - 1 })}>
