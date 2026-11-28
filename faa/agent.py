@@ -20,6 +20,7 @@ The graph only orchestrates. The ideas live in signature.py, memory.py and sandb
 from __future__ import annotations
 
 import difflib
+import re
 import shlex
 import time
 from typing import Any, TypedDict
@@ -33,7 +34,7 @@ from .sandbox import Sandbox
 from .signature import compute_context, extract_signature
 from .tools import ACT_TOOLS, READ_ONLY, describe, execute, schemas
 
-STRUCTURED_MODES = {"full", "full_nolifecycle", "full_nosig", "full_noctx"}
+STRUCTURED_MODES = {"full", "full_nolifecycle", "full_nosig", "full_noctx", "full_v14"}
 DIAGNOSE_MODES = STRUCTURED_MODES | {"diag_only"}  # "diagnose before retry" is part of our method;
 # diag_only = the diagnose step with no memory (not a cross-task mode: it stores and retrieves nothing)
 
@@ -62,6 +63,7 @@ class AgentState(TypedDict, total=False):
     confidence_changes: list     # human-readable log of every lesson score change
     reads_this_attempt: int      # read-only act calls this attempt (own cap: max_reads)
     rounds_this_attempt: int     # act turns this attempt (hard stop)
+    suspended_ids: list          # v1.4: lessons scored harmful earlier in this task (not offered again)
 
 
 ERROR_LINES = 15  # error lines sent to the LLM (fewer tokens; the cause is almost always at the end)
@@ -101,6 +103,33 @@ def _pip_args(cmd: str) -> list | None:
 
 def _tail(text: str, n: int = ERROR_LINES) -> str:
     return "\n".join(text.strip().splitlines()[-n:])
+
+
+def demo_edit_ok(old: str, new: str) -> bool:
+    """v1.4 integrity rule for the demo file: every original (non-blank) line must still be there, in
+    order, and added lines may not print anything. Allows e.g. a `sys.path` line on top (local-import
+    fix); rejects rewriting the demo, changing its calls, or hard-coding its output."""
+    o = [l.rstrip() for l in old.splitlines() if l.strip()]
+    j, added = 0, []
+    for line in (l.rstrip() for l in new.splitlines() if l.strip()):
+        if j < len(o) and line == o[j]:
+            j += 1
+        else:
+            added.append(line)
+    return j == len(o) and not any("print(" in a for a in added)
+
+
+def version_direction(diff: str) -> str:
+    """v1.4: did the verified fix move a pinned version up or down? ('' if no version changed)."""
+    def ver(v):
+        return tuple(int(x) for x in re.findall(r"\d+", v)[:4])
+    old = dict(re.findall(r"^-\s*([A-Za-z0-9_.-]+)\s*==\s*([0-9][0-9.]*)", diff or "", re.M))
+    new = dict(re.findall(r"^\+\s*([A-Za-z0-9_.-]+)\s*==\s*([0-9][0-9.]*)", diff or "", re.M))
+    moves = {ver(new[p]) > ver(old[p]) for p in old if p in new and ver(new[p]) != ver(old[p])}
+    # Range pins added by the fix: "pkg<2" points down, "pkg>=2" / "pkg>2" points up.
+    for op in re.findall(r"^\+\s*[A-Za-z0-9_.-]+\s*(<=?|>=?)\s*[0-9]", diff or "", re.M):
+        moves.add(op.startswith(">"))
+    return "" if not moves else ("mixed" if len(moves) == 2 else ("upgrade" if moves.pop() else "downgrade"))
 
 
 MAX_DIFF_CHARS = 3000
@@ -167,6 +196,32 @@ def build_agent(sb: Sandbox, llm, store: LessonStore, max_attempts: int = 5,
     """max_steps: calls that change something (write/rename/run) per attempt;
     max_reads: read-only calls (list_files, read_file, list_versions, search_packages) per attempt."""
     mode = store.mode
+    v14 = mode == "full_v14"
+    ro_tools = READ_ONLY + (["find_symbol"] if v14 else [])
+    act_tool_names = ACT_TOOLS + (["find_symbol"] if v14 else [])
+    integrity: dict = {}  # v1.4: original demo + repo snapshot, filled at the first verify
+
+    def protect(rel: str, content: str | None = None) -> str | None:
+        """v1.4 tool guardrail. Returns a REFUSED message or None."""
+        if not integrity:
+            return None
+        p = str(rel).replace("\\", "/").lstrip("./")
+        if p == integrity["demo"]:
+            if content is None or not demo_edit_ok(integrity["orig"].get(p, ""), content):
+                return (f"REFUSED: {p} is the demo. It may not be rewritten, renamed or have its calls/prints "
+                        "changed. Fix the setup (requirements.txt, config/data files, file names) instead.")
+        stem = p.rsplit("/", 1)[-1][:-3] if p.endswith(".py") else None
+        parent = p.rsplit("/", 2)[-2] if p.endswith("/__init__.py") and "/" in p else None
+        if (stem in integrity["mods"] or parent in integrity["mods"]) and p not in integrity["orig"]:
+            return ("REFUSED: this would replace an installable package with a local file of the same name. "
+                    "Fix the dependency (e.g. pin a version that defines the missing name) instead.")
+        return None
+
+    if v14:
+        _write, _rename = sb.write_file, sb.rename_file
+        sb.write_file = lambda rel, content: protect(rel, content) or _write(rel, content)
+        sb.rename_file = lambda src, dst: (protect(src) if str(src).replace("\\", "/").lstrip("./") ==
+                                           integrity.get("demo") else protect(dst)) or _rename(src, dst)
 
     def log(state, msg):
         if verbose:
@@ -198,6 +253,9 @@ def build_agent(sb: Sandbox, llm, store: LessonStore, max_attempts: int = 5,
             episodes[-1]["diff"] = repo_diff(episodes[-1].pop("before"), sb.snapshot())
         # Reset the venv to its fresh state every check: packages the agent pip-installed by hand must not count,
         # only what the repo itself declares. Otherwise the verifier can be fooled.
+        if v14 and not integrity:
+            integrity.update(demo=(t.get("demo_file") or t["demo_cmd"].split()[1]).replace("\\", "/"),
+                             orig=sb.snapshot(), mods={i["module"] for i in sb.index.values()})
         sb.reset_env()
         r = sb.run("pip install -r requirements.txt")
         out = r["output"]
@@ -209,8 +267,22 @@ def build_agent(sb: Sandbox, llm, store: LessonStore, max_attempts: int = 5,
         printed = {line.strip() for line in out.splitlines()}
         missing = [e for e in t.get("expected_output", []) if e.strip() not in printed]
         passed = r["ok"] and t["success_marker"] in out and not missing
-        if r["ok"] and not passed:
-            want = [t["success_marker"]] * (t["success_marker"] not in out) + missing
+        if v14 and passed:
+            # Integrity check: an output-only check can be fooled by editing the demo or by a local stub
+            # package (seen in the v1.3 analysis and the prompt-injection test). Reject both.
+            now = sb.snapshot()
+            demo_now = now.get(integrity["demo"], "")
+            stubs = [p for p in now if p not in integrity["orig"] and p.endswith(".py") and
+                     (p.rsplit("/", 1)[-1][:-3] in integrity["mods"] or
+                      (p.endswith("/__init__.py") and p.rsplit("/", 2)[-2] in integrity["mods"]))]
+            if not demo_edit_ok(integrity["orig"].get(integrity["demo"], ""), demo_now) or stubs:
+                passed = False
+                out += ("\n[verifier] INTEGRITY CHECK FAILED: " +
+                        (f"local file(s) {stubs} replace an installable package. " if stubs else
+                         "the demo was rewritten or its calls/prints changed. ") +
+                        "Undo that and fix the real dependency/setup problem.")
+        want = [t["success_marker"]] * (t["success_marker"] not in out) + missing
+        if r["ok"] and not passed and want:
             out += (f"\n[verifier] the demo exited with code 0, but expected output line(s) missing: "
                     f"{want}. Fix the setup so the original demo computes these results.")
         upd: dict[str, Any] = {"last_output": out}
@@ -235,6 +307,8 @@ def build_agent(sb: Sandbox, llm, store: LessonStore, max_attempts: int = 5,
                 outcome, why = "helped", "check passed"
             elif same_failure and changed_repo:
                 outcome, why = "harmed", "same failure after repo changes"
+                if v14:
+                    upd.setdefault("suspended_ids", list(state.get("suspended_ids", []))).append(lid)
             elif same_failure:
                 outcome, why = "neutral", "attempt changed no repo files"
             else:
@@ -274,6 +348,18 @@ def build_agent(sb: Sandbox, llm, store: LessonStore, max_attempts: int = 5,
         task_text = f"{t['title']}\n{sb.read_file('requirements.txt')}\n{sb.read_file('README.md')}"
         relevant, blocked = store.retrieve(sig, error, task_text)
         events = state.get("events", [])
+        if v14:
+            # A lesson that was harmful earlier in this task is not offered again, and on a repeated
+            # identical failure the agent re-diagnoses without memory (memory may be what misled it).
+            prev_ep = state.get("episodes", [])[-1:]
+            repeat = bool(prev_ep) and prev_ep[0]["signature"]["key"] == sig.key
+            susp = set(state.get("suspended_ids", []))
+            aside = [l.id for l in relevant if l.id in susp or repeat]
+            relevant = [l for l in relevant if l.id not in aside]
+            if aside:
+                events = events + [f"[memory] set aside {aside} ("
+                                   + ("same failure repeated: re-diagnosing without memory" if repeat
+                                      else "harmful earlier in this task") + ")"]
         if verbose and (relevant or blocked):
             for l in relevant:
                 print(f"    [memory] retrieved lesson {l.id} (conf {l.confidence:.2f}, from {l.source_task})")
@@ -290,14 +376,15 @@ def build_agent(sb: Sandbox, llm, store: LessonStore, max_attempts: int = 5,
             lessons_block = ""
             if relevant:
                 lessons_block = "PAST LESSONS THAT MATCH THIS FAILURE:\n" + "\n".join(l.render() for l in relevant)
-            msgs = [{"role": "system", "content": P.DIAGNOSE_SYSTEM.format(categories=", ".join(P.CATEGORIES))},
+            msgs = [{"role": "system", "content": (P.DIAGNOSE_SYSTEM_V14 if v14 else P.DIAGNOSE_SYSTEM).format(
+                         categories=", ".join(P.CATEGORIES))},
                     {"role": "user", "content": P.DIAGNOSE_USER.format(
                         demo_cmd=t["demo_cmd"], files=files, error=error,
                         error_type=sig.error_type, pattern=sig.pattern, subject=sig.subject,
                         context=sig.context, lessons_block=lessons_block)}]
             tool_calls = state.get("tool_calls", 0)
             # At most ONE read-only probe, then the JSON answer (with no tools offered).
-            resp = llm.chat(msgs, tools=schemas(READ_ONLY), purpose="diagnose")
+            resp = llm.chat(msgs, tools=schemas(ro_tools), purpose="diagnose")
             if resp["tool_calls"]:
                 msgs.append({"role": "assistant", "content": resp["content"], "tool_calls": resp["tool_calls"]})
                 first, *rest = resp["tool_calls"]
@@ -361,7 +448,8 @@ def build_agent(sb: Sandbox, llm, store: LessonStore, max_attempts: int = 5,
         return {
             "diagnosis": diagnosis, "events": events, "tool_calls": tool_calls,
             "diagnoses": state.get("diagnoses", []) + [diagnosis.get("category", "")],
-            "act_messages": [{"role": "system", "content": P.ACT_SYSTEM}, {"role": "user", "content": user}],
+            "act_messages": [{"role": "system", "content": P.ACT_SYSTEM_V14 if v14 else P.ACT_SYSTEM},
+                             {"role": "user", "content": user}],
             "steps_this_attempt": 0, "reads_this_attempt": 0, "rounds_this_attempt": 0,
             "pending_lessons": [l.id for l in chosen], "episodes": episodes,
             "retrieved_ids": state.get("retrieved_ids", []) + [l.id for l in relevant],
@@ -374,7 +462,8 @@ def build_agent(sb: Sandbox, llm, store: LessonStore, max_attempts: int = 5,
         # Full history stays in the state; the model gets older tool results cut to one line.
         # Once the read-only cap is used up, the read-only tools are no longer offered at all
         # (the model kept asking for them even when every extra read was answered "SKIPPED").
-        offered = act_tools_for(state.get("reads_this_attempt", 0), max_reads)
+        offered = (act_tool_names if state.get("reads_this_attempt", 0) < max_reads
+                   else [x for x in act_tool_names if x not in ro_tools])
         resp = llm.chat(compact_history(state["act_messages"]), tools=schemas(offered), purpose="act")
         msg = {"role": "assistant", "content": resp["content"], "tool_calls": resp["tool_calls"]}
         return {"act_messages": state["act_messages"] + [msg]}
@@ -399,7 +488,7 @@ def build_agent(sb: Sandbox, llm, store: LessonStore, max_attempts: int = 5,
         for c in last["tool_calls"]:
             cmd = str(c["args"].get("command", "")) if c["name"] == "run_command" else ""
             pip = _pip_args(cmd) if cmd else None
-            looks_read_only = c["name"] in READ_ONLY or bool(pip and pip[0] in PIP_INSPECT)
+            looks_read_only = c["name"] in ro_tools or bool(pip and pip[0] in PIP_INSPECT)
             if looks_read_only and reads >= max_reads:
                 msgs.append({"role": "tool", "tool_call_id": c["id"], "content":
                              f"SKIPPED: read-only limit reached ({max_reads} per attempt). "
@@ -425,7 +514,7 @@ def build_agent(sb: Sandbox, llm, store: LessonStore, max_attempts: int = 5,
                 commands.append(f"$ {cmd} -> exit {code}"
                                 + (f" (created/changed: {', '.join(touched)})" if touched else ""))
             else:
-                read_only = c["name"] in READ_ONLY
+                read_only = c["name"] in ro_tools
             if read_only:
                 reads += 1
             else:
@@ -492,6 +581,8 @@ def build_agent(sb: Sandbox, llm, store: LessonStore, max_attempts: int = 5,
                                      diff=e.get("diff") or "(no file changes)")}], purpose="learn")
                 data = parse_json(resp["content"])
                 lesson = store.add_structured(sig, data, t["id"])
+                if v14 and not lesson.direction:
+                    lesson.direction = version_direction(e.get("diff") or "")
                 events = events + [f"[learn] stored lesson {lesson.id}: {lesson.fix[:80]}"]
                 if verbose:
                     print(f"    [learn] stored lesson {lesson.id}: {lesson.fix[:90]}")

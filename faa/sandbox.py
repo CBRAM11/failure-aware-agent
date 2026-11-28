@@ -206,6 +206,32 @@ class Sandbox:
                 for v in info["versions"]]
         return f"{package} (import name: {info['module']})\n" + "\n".join(rows)
 
+    def find_symbol(self, package: str, name: str) -> str:
+        """Which available versions of `package` define `name` (a function, class or variable)?
+        Reads the wheels in the offline index, the same way a developer would check the docs or
+        source of each release. Used by full_v14 only."""
+        import zipfile
+        info = self.index.get(package) or self.index.get(package.replace("_", "-"))
+        if not info:
+            hits = [d for d, i in self.index.items() if i["module"] == package]
+            if hits:
+                package, info = hits[0], self.index[hits[0]]
+        if not info:
+            return f"No package named '{package}'. Try search_packages."
+        pat = re.compile(rf"^\s*(?:def|class)\s+{re.escape(name)}\b|^\s*{re.escape(name)}\s*=", re.M)
+        rows = []
+        for v in info["versions"]:
+            wheels = [w for stem in {package, package.replace("-", "_")}
+                      for w in self.wheelhouse.glob(f"{stem}-{v['version']}-*.whl")]
+            found = False
+            if wheels:
+                with zipfile.ZipFile(wheels[0]) as z:
+                    found = any(pat.search(z.read(n).decode("utf-8", "replace"))
+                                for n in z.namelist() if n.endswith(".py"))
+            rows.append(f"{v['version']}: {'DEFINES' if found else 'does not define'} {name}"
+                        f"  (requires={v['requires'] or '-'}, python={v['python'] or 'any'})")
+        return f"{package} (import name: {info['module']})\n" + "\n".join(rows)
+
     def search_packages(self, query: str) -> str:
         q = query.lower().replace("_", "-")
         hits = [f"{d} (import name: {i['module']})" for d, i in self.index.items()

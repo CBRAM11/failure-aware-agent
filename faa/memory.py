@@ -26,8 +26,12 @@ from pathlib import Path
 from .signature import Signature
 
 MODES = ["none", "reflexion", "success_only", "freetext", "full", "full_nolifecycle", "full_nosig", "full_noctx",
-         "diag_only"]
-CROSS_TASK_MODES = {"success_only", "freetext", "full", "full_nolifecycle", "full_nosig", "full_noctx"}
+         "diag_only", "full_v14"]
+CROSS_TASK_MODES = {"success_only", "freetext", "full", "full_nolifecycle", "full_nosig", "full_noctx", "full_v14"}
+# full_v14 (version 1.4) = full + direction-aware lessons, per-task suspension of a harmful lesson,
+# memory-free re-diagnosis on a repeated failure, a faster harm penalty, the find_symbol tool,
+# an untrusted-repo-text rule, and tool/verifier integrity checks (see agent.py).
+HARM_PENALTY_V14 = 0.35
 
 INITIAL_CONFIDENCE = 0.6
 HELP_BONUS = 0.15
@@ -54,6 +58,7 @@ class Lesson:
     harmed: int = 0
     retired: bool = False
     created: float = field(default_factory=time.time)
+    direction: str = ""             # v1.4: version change in the verified fix (upgrade / downgrade / mixed)
 
     def sig(self) -> Signature | None:
         return Signature.from_dict(self.signature) if self.signature else None
@@ -65,7 +70,10 @@ class Lesson:
             return (f"[lesson {self.id} | confidence {self.confidence:.2f} | used {self.uses}x, harmed {self.harmed}x]\n"
                     f"  failure: {s.error_type}: {s.pattern} (seen with '{s.subject}')\n"
                     f"  root cause: {self.root_cause}\n  fix: {self.fix}\n"
-                    f"  applies when: {self.applies_when}\n  NOT when: {self.not_when}")
+                    f"  applies when: {self.applies_when}\n  NOT when: {self.not_when}"
+                    + (f"\n  version change in the verified fix: {self.direction} (only reuse it if that direction "
+                       f"leads to a version that defines the missing name - check with find_symbol)"
+                       if self.direction else ""))
         return f"[memory {self.id}] {self.text}"
 
 
@@ -184,6 +192,6 @@ class LessonStore:
         if helped:
             l.confidence = min(0.95, l.confidence + HELP_BONUS)
         else:
-            l.confidence = max(0.0, l.confidence - HARM_PENALTY)
+            l.confidence = max(0.0, l.confidence - (HARM_PENALTY_V14 if self.mode == "full_v14" else HARM_PENALTY))
             if l.confidence < RETIRE_BELOW:
                 l.retired = True

@@ -37,9 +37,17 @@ ALL_TOOLS = {
 READ_ONLY = ["list_files", "read_file", "list_versions", "search_packages"]
 ACT_TOOLS = list(ALL_TOOLS)
 
+# Extra tool offered only in mode full_v14 (not part of ALL_TOOLS, so the other modes are unchanged).
+EXTRA_TOOLS = {
+    "find_symbol": _fn("find_symbol",
+                       "Show which available versions of a package define a given function/class/variable "
+                       "(e.g. package='tabula', symbol='read_csv'). Use it before choosing a version.",
+                       package=dict(S), symbol=dict(S)),
+}
+
 
 def schemas(names):
-    return [ALL_TOOLS[n] for n in names]
+    return [ALL_TOOLS.get(n) or EXTRA_TOOLS[n] for n in names]
 
 
 def execute(sb: Sandbox, name: str, args: dict) -> str:
@@ -59,6 +67,8 @@ def execute(sb: Sandbox, name: str, args: dict) -> str:
             return sb.list_versions(args["package"])
         if name == "search_packages":
             return sb.search_packages(args["query"])
+        if name == "find_symbol":
+            return sb.find_symbol(args["package"], args["symbol"])
         return f"ERROR: unknown tool {name}"
     except KeyError as e:
         return f"ERROR: missing argument {e}"
